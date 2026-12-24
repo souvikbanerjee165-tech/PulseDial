@@ -3,6 +3,7 @@ import type {
   CallRecord,
   CallScript,
   Contact,
+  DailyDebrief,
   DemoBridgeSession,
   SalesPlaybook,
   ServerStatus,
@@ -189,7 +190,9 @@ export const api = {
   getPlaybook: () =>
     request<{ playbook: SalesPlaybook; geminiConfigured: boolean; geminiModel: string }>('/api/playbook'),
 
-  savePlaybook: async (patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>) =>
+  savePlaybook: async (
+    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>
+  ) =>
     (
       await request<{ playbook: SalesPlaybook }>('/api/playbook', {
         method: 'PUT',
@@ -197,11 +200,26 @@ export const api = {
       })
     ).playbook,
 
-  parseMuseCallList: (markdown: string) =>
-    request<{ count: number; contacts: Contact[] }>('/api/ai/parse-list', {
+  parseMuseCallList: (markdown: string, batchDate?: string, batchName?: string) =>
+    request<{ count: number; batchDate: string; batchName: string; contacts: Contact[] }>(
+      '/api/ai/parse-list',
+      {
+        method: 'POST',
+        body: JSON.stringify({ markdown, batchDate, batchName }),
+      }
+    ),
+
+  generateDailyDebrief: (payload: { date?: string; saveToPlaybook?: boolean }) =>
+    request<{ debrief: DailyDebrief; playbook: SalesPlaybook }>('/api/ai/daily-debrief', {
       method: 'POST',
-      body: JSON.stringify({ markdown }),
+      body: JSON.stringify(payload),
     }),
+
+  exportCallsCsvUrl: (date?: string) =>
+    date ? `/api/export/calls.csv?date=${encodeURIComponent(date)}` : '/api/export/calls.csv',
+
+  exportCallsMdUrl: (date?: string) =>
+    date ? `/api/export/calls.md?date=${encodeURIComponent(date)}` : '/api/export/calls.md',
 
   generateScript: (payload: {
     contactId?: string;

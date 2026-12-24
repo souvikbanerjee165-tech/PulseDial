@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { config } from './config.js';
 import { resolveRecordingPath } from './recordings.js';
-import type { CallAiReview, CallRecord, CallScript, Contact, SalesPlaybook } from './types.js';
+import type { CallAiReview, CallRecord, CallScript, Contact, DailyDebrief, SalesPlaybook } from './types.js';
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -98,6 +98,7 @@ export async function parseCallListMarkdown(params: {
   const prompt = `Product being sold:
 ${params.playbook.productName} (Live AI Demo Line: ${params.playbook.demoNumber})
 ${params.playbook.details}
+${params.playbook.learnedInsights ? `\nLEARNED FROM PAST CALLS:\n${params.playbook.learnedInsights}\n` : ''}
 
 Parse the Markdown call list below into a prioritized JSON array of leads sorted from HIGHEST priority to call first down to lowest.
 Return JSON strictly matching this shape:
@@ -232,6 +233,7 @@ export async function generateCallScript(params: {
 
 PRODUCT PLAYBOOK:
 ${params.playbook.details}
+${params.playbook.learnedInsights ? `\nLEARNED FROM PAST CALLS (apply these insights!):\n${params.playbook.learnedInsights}\n` : ''}
 Live AI Demo Line: ${params.playbook.demoNumber}
 
 CALLER / PRACTICE DETAILS:
@@ -376,5 +378,72 @@ Return STRICT JSON:
     transcript: typeof parsed.transcript === 'string' ? parsed.transcript : undefined,
     model: config.geminiModel,
     analyzedAt: new Date().toISOString(),
+  };
+}
+
+export async function generateDailyDebrief(params: {
+  date: string;
+  calls: CallRecord[];
+  contacts: Contact[];
+  playbook: SalesPlaybook;
+}): Promise<DailyDebrief> {
+  const byPhone = new Map(
+    params.contacts.map((c) => [c.phone.replace(/\D/g, '').slice(-10), c])
+  );
+
+  const lines = params.calls.slice(0, 80).map((c, i) => {
+    const contact = byPhone.get(c.remoteNumber.replace(/\D/g, '').slice(-10));
+    const rev = c.aiReview
+      ? `Score ${c.aiReview.score}/10 (${c.aiReview.interestLevel}) | Summary: ${c.aiReview.summary} | Positives: ${c.aiReview.positives.join('; ')} | Negatives: ${c.aiReview.negatives.join('; ')} | Objections: ${c.aiReview.objections.map((o) => `${o.objection} -> ${o.betterResponse}`).join('; ')}`
+      : `Status: ${c.status} | Disposition: ${c.disposition || 'None'} | Notes: ${c.notes || 'None'}`;
+    return `${i + 1}. ${contact?.name || c.remoteName || c.remoteNumber} (${contact?.company || 'Unknown Practice'}) [${c.direction}, ${c.durationSec}s] — ${rev}`;
+  });
+
+  if (lines.length === 0) {
+    throw new Error('No calls found for that date to learn from yet.');
+  }
+
+  const prompt = `Analyze all outbound/inbound sales calls from ${params.date} for ${params.playbook.productName} and extract concrete, compounding learnings so tomorrow's calls perform better.
+
+CURRENT PLAYBOOK:
+${params.playbook.details}
+${params.playbook.learnedInsights ? `\nPREVIOUS LEARNINGS:\n${params.playbook.learnedInsights}\n` : ''}
+
+CALLS FROM ${params.date}:
+${lines.join('\n')}
+
+Return STRICT JSON:
+{
+  "headline": "1 crisp sentence summarizing how the day went overall",
+  "winningPatterns": ["2-4 things that worked well across calls"],
+  "topObjections": [
+    { "objection": "recurring objection", "bestResponse": "sharpest rebuttal to use tomorrow", "count": 1 }
+  ],
+  "improvements": ["2-4 honest adjustments for tomorrow"],
+  "playbookAdditions": "Concise 4-8 line bullet list of updated lessons to append to the Sales Playbook so tomorrow's teleprompter uses them automatically"
+}`;
+
+  const parsed = await callGeminiJson<Partial<DailyDebrief>>({
+    systemInstruction:
+      'You are a sharp dental SaaS sales director running a daily end-of-day call debrief. Extract concrete, repeatable patterns from real call logs and reviews — zero fluff.',
+    parts: [{ text: prompt }],
+    temperature: 0.25,
+  });
+
+  return {
+    date: params.date,
+    totalCallsAnalyzed: params.calls.length,
+    headline: String(parsed.headline || `Reviewed ${params.calls.length} calls from ${params.date}.`),
+    winningPatterns: Array.isArray(parsed.winningPatterns) ? parsed.winningPatterns.map(String).slice(0, 6) : [],
+    topObjections: Array.isArray(parsed.topObjections)
+      ? parsed.topObjections.slice(0, 6).map((o) => ({
+          objection: String(o.objection || ''),
+          bestResponse: String(o.bestResponse || ''),
+          count: o.count ? Number(o.count) : undefined,
+        }))
+      : [],
+    improvements: Array.isArray(parsed.improvements) ? parsed.improvements.map(String).slice(0, 6) : [],
+    playbookAdditions: String(parsed.playbookAdditions || ''),
+    generatedAt: new Date().toISOString(),
   };
 }

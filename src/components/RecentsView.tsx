@@ -20,6 +20,8 @@ import {
   ThumbsUp,
   AlertTriangle,
   Lightbulb,
+  FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { buildDemoEmailHref } from '../lib/demoShare';
@@ -30,7 +32,7 @@ import {
   formatPhoneDisplay,
   formatRelativeTime,
 } from '../lib/phone';
-import { DISPOSITION_OPTIONS, type CallRecord, type Contact } from '../types';
+import { DISPOSITION_OPTIONS, type CallRecord, type Contact, type DailyDebrief } from '../types';
 
 interface RecentsViewProps {
   calls: CallRecord[];
@@ -68,6 +70,26 @@ export function RecentsView({
   const [savedId, setSavedId] = useState<string | null>(null);
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [analyzeError, setAnalyzeError] = useState<Record<string, string>>({});
+  const [exportDate, setExportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [debriefLoading, setDebriefLoading] = useState(false);
+  const [debriefError, setDebriefError] = useState('');
+  const [debrief, setDebrief] = useState<DailyDebrief | null>(null);
+
+  const handleDailyDebrief = async () => {
+    setDebriefLoading(true);
+    setDebriefError('');
+    try {
+      const res = await api.generateDailyDebrief({
+        date: exportDate || undefined,
+        saveToPlaybook: true,
+      });
+      setDebrief(res.debrief);
+    } catch (err) {
+      setDebriefError(err instanceof Error ? err.message : 'Failed to generate daily debrief.');
+    } finally {
+      setDebriefLoading(false);
+    }
+  };
 
   const handleAnalyze = async (callId: string) => {
     setAnalyzingId(callId);
@@ -199,6 +221,97 @@ export function RecentsView({
             </button>
           )}
         </div>
+      </div>
+
+      {/* End-of-Day Export (Excel CSV / Muse .md) & Gemini Learn-from-Calls */}
+      <div className="surface-card rounded-3xl p-4 mb-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <input
+              type="date"
+              value={exportDate}
+              onChange={(e) => setExportDate(e.target.value)}
+              className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] focus:outline-none"
+              title="Filter exports & AI debrief by date (clear for all calls)"
+            />
+            {exportDate && (
+              <button
+                type="button"
+                onClick={() => setExportDate('')}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                All days
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={api.exportCallsCsvUrl(exportDate || undefined)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-xs font-medium text-[var(--text-primary)] transition"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Export Excel CSV</span>
+            </a>
+            <a
+              href={api.exportCallsMdUrl(exportDate || undefined)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-xs font-medium text-[var(--text-primary)] transition"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>Export .md (Muse)</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => void handleDailyDebrief()}
+              disabled={debriefLoading || calls.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition disabled:opacity-50"
+            >
+              <Sparkles className={`w-3.5 h-3.5 ${debriefLoading ? 'animate-spin' : ''}`} />
+              <span>{debriefLoading ? 'Learning…' : 'Learn & Save to Playbook'}</span>
+            </button>
+          </div>
+        </div>
+
+        {debriefError && (
+          <p className="text-xs text-rose-600 dark:text-rose-400">{debriefError}</p>
+        )}
+
+        {debrief && (
+          <div className="rounded-2xl bg-violet-500/8 border border-violet-500/20 p-3.5 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                Daily AI Debrief ({debrief.date} · {debrief.totalCallsAnalyzed} calls)
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                Saved to Playbook ✓
+              </span>
+            </div>
+            <p className="text-[var(--text-primary)]">{debrief.headline}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {debrief.winningPatterns.length > 0 && (
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-0.5">
+                    Winning Patterns
+                  </div>
+                  <ul className="list-disc pl-4 text-[var(--text-secondary)] space-y-0.5">
+                    {debrief.winningPatterns.map((w, i) => <li key={i}>{w}</li>)}
+                  </ul>
+                </div>
+              )}
+              {debrief.improvements.length > 0 && (
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400 mb-0.5">
+                    Focus Tomorrow
+                  </div>
+                  <ul className="list-disc pl-4 text-[var(--text-secondary)] space-y-0.5">
+                    {debrief.improvements.map((w, i) => <li key={i}>{w}</li>)}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Search & Filter Controls */}

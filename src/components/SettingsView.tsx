@@ -75,6 +75,7 @@ export function SettingsView({
         productName: playbook.productName,
         demoNumber: playbook.demoNumber,
         details: playbook.details,
+        learnedInsights: playbook.learnedInsights || '',
       });
       setPlaybook(saved);
       setPlaybookSaved(true);
@@ -306,6 +307,19 @@ export function SettingsView({
                 onChange={(e) => setPlaybook({ ...playbook, details: e.target.value })}
                 placeholder="Paste everything about EnamelSoft so Gemini knows how to pitch, handle objections, and coach your calls..."
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs leading-relaxed text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30 resize-y"
+              />
+            </label>
+
+            <label className="block">
+              <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                Learned Insights (auto-updated from daily call debriefs)
+              </span>
+              <textarea
+                rows={4}
+                value={playbook.learnedInsights || ''}
+                onChange={(e) => setPlaybook({ ...playbook, learnedInsights: e.target.value })}
+                placeholder="Click 'Learn & Save to Playbook' in Recents after calling — Gemini saves winning lines, objections, and lessons here automatically."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-violet-500/6 border border-violet-500/20 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-violet-500/30 resize-y"
               />
             </label>
 

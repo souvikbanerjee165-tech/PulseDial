@@ -9,7 +9,7 @@ export interface DataStore {
   mode: 'file' | 'firestore';
   init(): Promise<void>;
   getPlaybook(): Promise<SalesPlaybook>;
-  savePlaybook(patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>): Promise<SalesPlaybook>;
+  savePlaybook(patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>): Promise<SalesPlaybook>;
   listContacts(): Promise<Contact[]>;
   getContact(id: string): Promise<Contact | null>;
   findContactByPhone(phone: string): Promise<Contact | null>;
@@ -189,7 +189,7 @@ class LocalFileStore implements DataStore {
   }
 
   async savePlaybook(
-    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>
+    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>
   ): Promise<SalesPlaybook> {
     const current = await this.getPlaybook();
     this.data.playbook = {
@@ -318,6 +318,8 @@ class LocalFileStore implements DataStore {
           city: item.city || prev.city,
           priority: item.priority || prev.priority || 'medium',
           queueOrder: order++,
+          queueBatchDate: item.queueBatchDate || prev.queueBatchDate,
+          queueBatchName: item.queueBatchName || prev.queueBatchName,
           queueStatus: prev.queueStatus === 'booked' ? 'booked' : 'pending',
           aiContext: item.aiContext || prev.aiContext,
           notes: item.notes || prev.notes,
@@ -336,6 +338,8 @@ class LocalFileStore implements DataStore {
           city: item.city,
           priority: item.priority || 'medium',
           queueOrder: order++,
+          queueBatchDate: item.queueBatchDate,
+          queueBatchName: item.queueBatchName,
           queueStatus: 'pending',
           aiContext: item.aiContext,
           tags: Array.isArray(item.tags) ? item.tags.filter(Boolean) : [],
@@ -432,7 +436,7 @@ class FirestoreStore implements DataStore {
   }
 
   async savePlaybook(
-    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>
+    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>
   ): Promise<SalesPlaybook> {
     const current = await this.getPlaybook();
     const updated: SalesPlaybook = { ...current, ...patch, updatedAt: nowIso() };
@@ -554,6 +558,8 @@ class FirestoreStore implements DataStore {
           city: item.city || prev.city,
           priority: item.priority || prev.priority || 'medium',
           queueOrder: order++,
+          queueBatchDate: item.queueBatchDate || prev.queueBatchDate,
+          queueBatchName: item.queueBatchName || prev.queueBatchName,
           queueStatus: prev.queueStatus === 'booked' ? 'booked' : 'pending',
           aiContext: item.aiContext || prev.aiContext,
           notes: item.notes || prev.notes,
@@ -573,6 +579,8 @@ class FirestoreStore implements DataStore {
           city: item.city,
           priority: item.priority || 'medium',
           queueOrder: order++,
+          queueBatchDate: item.queueBatchDate,
+          queueBatchName: item.queueBatchName,
           queueStatus: 'pending',
           aiContext: item.aiContext,
           tags: Array.isArray(item.tags) ? item.tags.filter(Boolean) : [],

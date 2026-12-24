@@ -23,6 +23,7 @@ import { demoConferenceManager, isDemoBridgeConfigured } from './conference.js';
 import {
   analyzeCallRecording,
   generateCallScript,
+  generateDailyDebrief,
   isGeminiConfigured,
   parseCallListMarkdown,
 } from './gemini.js';
@@ -287,6 +288,8 @@ async function bootstrap() {
     if (typeof req.body?.city === 'string') patch.city = req.body.city.trim() || undefined;
     if (typeof req.body?.priority === 'string') patch.priority = req.body.priority;
     if (typeof req.body?.queueOrder === 'number') patch.queueOrder = req.body.queueOrder;
+    if (typeof req.body?.queueBatchDate === 'string') patch.queueBatchDate = req.body.queueBatchDate.trim() || undefined;
+    if (typeof req.body?.queueBatchName === 'string') patch.queueBatchName = req.body.queueBatchName.trim() || undefined;
     if (typeof req.body?.queueStatus === 'string') patch.queueStatus = req.body.queueStatus;
     if (typeof req.body?.aiContext === 'string') patch.aiContext = req.body.aiContext.trim() || undefined;
     if (typeof req.body?.notes === 'string') patch.notes = req.body.notes.trim() || undefined;
@@ -493,6 +496,7 @@ async function bootstrap() {
     if (typeof req.body?.productName === 'string') patch.productName = req.body.productName.trim();
     if (typeof req.body?.demoNumber === 'string') patch.demoNumber = req.body.demoNumber.trim();
     if (typeof req.body?.details === 'string') patch.details = req.body.details;
+    if (typeof req.body?.learnedInsights === 'string') patch.learnedInsights = req.body.learnedInsights;
     const playbook = await store.savePlaybook(patch);
     res.json({ playbook });
   });
@@ -505,6 +509,16 @@ async function bootstrap() {
         res.status(400).json({ error: 'Please upload or paste a Markdown (.md) call list.' });
         return;
       }
+      const today = new Date().toISOString().slice(0, 10);
+      const batchDate =
+        typeof req.body?.batchDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.batchDate.trim())
+          ? req.body.batchDate.trim()
+          : today;
+      const batchName =
+        typeof req.body?.batchName === 'string' && req.body.batchName.trim()
+          ? req.body.batchName.trim().slice(0, 80)
+          : `Muse List (${batchDate})`;
+
       const playbook = await store.getPlaybook();
       const leads = await parseCallListMarkdown({ markdown, playbook });
       if (leads.length === 0) {
@@ -514,15 +528,203 @@ async function bootstrap() {
       const saved = await store.upsertQueueContacts(
         leads.map((l) => ({
           ...l,
+          queueBatchDate: batchDate,
+          queueBatchName: batchName,
           favorite: l.priority === 'high',
         }))
       );
-      res.status(201).json({ count: saved.length, contacts: saved });
+      res.status(201).json({ count: saved.length, batchDate, batchName, contacts: saved });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Failed to parse call list with Gemini.',
       });
     }
+  });
+
+  // End-of-day Gemini learning debrief across all calls on a date (optionally updates Playbook!)
+  api.post('/ai/daily-debrief', async (req, res) => {
+    try {
+      const dateFilter =
+        typeof req.body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date.trim())
+          ? req.body.date.trim()
+          : new Date().toISOString().slice(0, 10);
+      const saveToPlaybook = Boolean(req.body?.saveToPlaybook);
+
+      const [allCalls, contacts, playbook] = await Promise.all([
+        store.listCalls(500),
+        store.listContacts(),
+        store.getPlaybook(),
+      ]);
+      const dayCalls = allCalls.filter((c) => c.startedAt.slice(0, 10) === dateFilter);
+      const targetCalls = dayCalls.length > 0 ? dayCalls : allCalls.slice(0, 50);
+
+      const debrief = await generateDailyDebrief({
+        date: dayCalls.length > 0 ? dateFilter : 'all-recent',
+        calls: targetCalls,
+        contacts,
+        playbook,
+      });
+
+      let updatedPlaybook = playbook;
+      if (saveToPlaybook && debrief.playbookAdditions.trim()) {
+        const block = `[${debrief.date}] ${debrief.playbookAdditions.trim()}`;
+        const combined = playbook.learnedInsights
+          ? `${block}\n\n${playbook.learnedInsights}`.slice(0, 6000)
+          : block;
+        updatedPlaybook = await store.savePlaybook({ learnedInsights: combined });
+      }
+
+      res.json({ debrief, playbook: updatedPlaybook });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to generate daily AI debrief.',
+      });
+    }
+  });
+
+  // Export calls + AI reviews as Excel-friendly CSV (UTF-8 BOM)
+  api.get('/export/calls.csv', async (req, res) => {
+    const dateFilter =
+      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date.trim())
+        ? req.query.date.trim()
+        : '';
+    const [allCalls, contacts] = await Promise.all([store.listCalls(1000), store.listContacts()]);
+    const byPhone = new Map(contacts.map((c) => [c.phone.replace(/\D/g, '').slice(-10), c]));
+    const rows = dateFilter ? allCalls.filter((c) => c.startedAt.slice(0, 10) === dateFilter) : allCalls;
+
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' | ')}"`;
+    const headers = [
+      'Date',
+      'Time',
+      'Batch Date',
+      'Batch Name',
+      'Priority',
+      'Name',
+      'Practice',
+      'City',
+      'Phone',
+      'Email',
+      'Direction',
+      'Duration (sec)',
+      'Call Status',
+      'Queue Status',
+      'Disposition',
+      'AI Score',
+      'Interest Level',
+      'AI Summary',
+      'Positives',
+      'Improve / Negatives',
+      'Objections & Better Responses',
+      'Next-Time Tips',
+      'Suggested Follow-Up',
+      'Call Notes',
+      'Recording Path',
+    ];
+
+    const lines = [headers.map(esc).join(',')];
+    for (const c of rows) {
+      const contact = byPhone.get(c.remoteNumber.replace(/\D/g, '').slice(-10));
+      const dt = new Date(c.startedAt);
+      const rev = c.aiReview;
+      lines.push(
+        [
+          c.startedAt.slice(0, 10),
+          dt.toISOString().slice(11, 19),
+          contact?.queueBatchDate || '',
+          contact?.queueBatchName || '',
+          contact?.priority || '',
+          contact?.name || c.remoteName || '',
+          contact?.company || '',
+          contact?.city || '',
+          c.remoteNumber,
+          contact?.email || '',
+          c.direction,
+          c.durationSec,
+          c.status,
+          contact?.queueStatus || '',
+          c.disposition || '',
+          rev?.score ?? '',
+          rev?.interestLevel || '',
+          rev?.summary || '',
+          (rev?.positives || []).join('; '),
+          (rev?.negatives || []).join('; '),
+          (rev?.objections || []).map((o) => `${o.objection} -> ${o.betterResponse}`).join('; '),
+          (rev?.nextTimeTips || []).join('; '),
+          rev?.suggestedFollowUp || '',
+          c.notes || contact?.notes || '',
+          c.recording?.relativePath || '',
+        ]
+          .map(esc)
+          .join(',')
+      );
+    }
+
+    const label = dateFilter || 'all';
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="pulsedial-calls-${label}.csv"`);
+    res.send(`\uFEFF${lines.join('\r\n')}`);
+  });
+
+  // Export calls + AI reviews as structured Markdown (.md) ready to upload back into Muse!
+  api.get('/export/calls.md', async (req, res) => {
+    const dateFilter =
+      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date.trim())
+        ? req.query.date.trim()
+        : '';
+    const [allCalls, contacts, playbook] = await Promise.all([
+      store.listCalls(1000),
+      store.listContacts(),
+      store.getPlaybook(),
+    ]);
+    const byPhone = new Map(contacts.map((c) => [c.phone.replace(/\D/g, '').slice(-10), c]));
+    const rows = dateFilter ? allCalls.filter((c) => c.startedAt.slice(0, 10) === dateFilter) : allCalls;
+    const label = dateFilter || 'All Calls';
+
+    const md: string[] = [
+      `# PulseDial Call Summary — ${label}`,
+      '',
+      `- **Product:** ${playbook.productName}`,
+      `- **Total Calls:** ${rows.length}`,
+      `- **Analyzed by Gemini:** ${rows.filter((r) => Boolean(r.aiReview)).length}`,
+      `- **Recorded:** ${rows.filter((r) => Boolean(r.recording)).length}`,
+      `- **Generated:** ${new Date().toISOString()}`,
+      '',
+    ];
+
+    if (playbook.learnedInsights) {
+      md.push('## Key Learnings (Saved to Playbook)', '', playbook.learnedInsights, '');
+    }
+
+    md.push('## Call Log & Outcomes', '');
+    for (const c of rows) {
+      const contact = byPhone.get(c.remoteNumber.replace(/\D/g, '').slice(-10));
+      const title = contact?.name || c.remoteName || c.remoteNumber;
+      const practice = contact?.company ? ` — ${contact.company}` : '';
+      md.push(`### ${title}${practice}`);
+      md.push(
+        `- **Phone:** \`${c.remoteNumber}\` | **Date:** ${c.startedAt.slice(0, 16).replace('T', ' ')} UTC | **Duration:** ${c.durationSec}s | **Direction:** ${c.direction} | **Status:** ${c.status}`
+      );
+      if (contact?.queueBatchName) md.push(`- **Muse Batch:** ${contact.queueBatchName} (${contact.queueBatchDate || ''})`);
+      if (c.disposition || contact?.queueStatus) {
+        md.push(`- **Disposition:** ${c.disposition || '—'} | **Queue Status:** ${contact?.queueStatus || '—'}`);
+      }
+      if (c.notes) md.push(`- **Notes:** ${c.notes}`);
+      if (c.aiReview) {
+        md.push(`- **Gemini Score:** ${c.aiReview.score}/10 (${c.aiReview.interestLevel.toUpperCase()})`);
+        md.push(`- **Summary:** ${c.aiReview.summary}`);
+        if (c.aiReview.positives.length) md.push(`- **Positives:** ${c.aiReview.positives.join('; ')}`);
+        if (c.aiReview.negatives.length) md.push(`- **Improve:** ${c.aiReview.negatives.join('; ')}`);
+        if (c.aiReview.nextTimeTips.length) md.push(`- **Next Time:** ${c.aiReview.nextTimeTips.join('; ')}`);
+        if (c.aiReview.suggestedFollowUp) md.push(`- **Follow-Up:** ${c.aiReview.suggestedFollowUp}`);
+      }
+      if (c.recording?.relativePath) md.push(`- **Recording:** \`${c.recording.relativePath}\``);
+      md.push('');
+    }
+
+    const fileLabel = dateFilter || 'all';
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="pulsedial-summary-${fileLabel}.md"`);
+    res.send(md.join('\n'));
   });
 
   // Generate tailored teleprompter script for a contact/number

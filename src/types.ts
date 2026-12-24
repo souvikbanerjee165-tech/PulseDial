@@ -42,10 +42,22 @@ export interface CallAiReview {
   analyzedAt: string;
 }
 
+export interface DailyDebrief {
+  date: string;
+  totalCallsAnalyzed: number;
+  headline: string;
+  winningPatterns: string[];
+  topObjections: Array<{ objection: string; bestResponse: string; count?: number }>;
+  improvements: string[];
+  playbookAdditions: string;
+  generatedAt: string;
+}
+
 export interface SalesPlaybook {
   productName: string;
   demoNumber: string;
   details: string;
+  learnedInsights?: string;
   updatedAt: string;
 }
 
@@ -58,6 +70,8 @@ export interface Contact {
   city?: string;
   priority?: 'high' | 'medium' | 'low';
   queueOrder?: number;
+  queueBatchDate?: string;
+  queueBatchName?: string;
   queueStatus?: 'pending' | 'called' | 'skipped' | 'interested' | 'booked';
   aiContext?: string;
   aiScript?: CallScript;

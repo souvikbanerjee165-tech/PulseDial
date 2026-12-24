@@ -35,6 +35,9 @@ export function QueueView({
   onOpenTeleprompter,
 }: QueueViewProps) {
   const [markdown, setMarkdown] = useState('');
+  const [batchDate, setBatchDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [batchName, setBatchName] = useState('');
+  const [selectedBatch, setSelectedBatch] = useState<string>('all');
   const [showImporter, setShowImporter] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -42,18 +45,40 @@ export function QueueView({
   const [filter, setFilter] = useState<'pending' | 'all' | 'interested' | 'called'>('pending');
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const batches = useMemo(() => {
+    const map = new Map<string, { key: string; date: string; name: string; count: number }>();
+    for (const c of contacts) {
+      if (!c.queueBatchDate && !c.queueBatchName) continue;
+      const date = c.queueBatchDate || c.createdAt.slice(0, 10);
+      const name = c.queueBatchName || `Batch (${date})`;
+      const key = `${date}::${name}`;
+      const existing = map.get(key);
+      if (existing) existing.count += 1;
+      else map.set(key, { key, date, name, count: 1 });
+    }
+    return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date));
+  }, [contacts]);
+
   const queuedContacts = useMemo(() => {
     return contacts
       .filter((c) => Boolean(c.queueOrder || c.aiContext || c.queueStatus))
+      .filter((c) => {
+        if (selectedBatch === 'all') return true;
+        const date = c.queueBatchDate || c.createdAt.slice(0, 10);
+        const name = c.queueBatchName || `Batch (${date})`;
+        return `${date}::${name}` === selectedBatch;
+      })
       .sort((a, b) => {
-        const ao = a.queueOrder ?? 999;
-        const bo = b.queueOrder ?? 999;
-        if (ao !== bo) return ao - bo;
+        // Sort newest batch date first, then priority, then queue order
+        const ad = a.queueBatchDate || '';
+        const bd = b.queueBatchDate || '';
+        if (ad !== bd) return bd.localeCompare(ad);
         const ap = PRIORITY_RANK[a.priority || 'medium'];
         const bp = PRIORITY_RANK[b.priority || 'medium'];
-        return ap - bp;
+        if (ap !== bp) return ap - bp;
+        return (a.queueOrder ?? 999) - (b.queueOrder ?? 999);
       });
-  }, [contacts]);
+  }, [contacts, selectedBatch]);
 
   const filteredQueue = useMemo(() => {
     return queuedContacts.filter((c) => {
@@ -76,6 +101,8 @@ export function QueueView({
     if (!file) return;
     const text = await file.text();
     setMarkdown(text);
+    const cleanedName = file.name.replace(/\.(md|markdown|txt)$/i, '');
+    if (!batchName.trim()) setBatchName(cleanedName);
     setShowImporter(true);
   };
 
@@ -85,10 +112,18 @@ export function QueueView({
     setError('');
     setStatusMsg('');
     try {
-      const res = await api.parseMuseCallList(markdown.trim());
+      const res = await api.parseMuseCallList(
+        markdown.trim(),
+        batchDate || undefined,
+        batchName.trim() || undefined
+      );
       onContactsImported(res.contacts);
-      setStatusMsg(`Organized ${res.count} lead${res.count === 1 ? '' : 's'} into Today's Call Queue with full caller intel.`);
+      setStatusMsg(
+        `Organized ${res.count} lead${res.count === 1 ? '' : 's'} into "${res.batchName}" (${res.batchDate}).`
+      );
+      setSelectedBatch(`${res.batchDate}::${res.batchName}`);
       setMarkdown('');
+      setBatchName('');
       setShowImporter(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to parse call list.');
@@ -197,6 +232,30 @@ export function QueueView({
               </button>
             )}
           </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block">
+              <span className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                List Date (for sorting multiple lists)
+              </span>
+              <input
+                type="date"
+                value={batchDate}
+                onChange={(e) => setBatchDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                Batch Name (auto-filled from .md filename)
+              </span>
+              <input
+                value={batchName}
+                onChange={(e) => setBatchName(e.target.value)}
+                placeholder="e.g. NJ Dentists Batch 2"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+              />
+            </label>
+          </div>
           <textarea
             value={markdown}
             onChange={(e) => setMarkdown(e.target.value)}
@@ -289,24 +348,41 @@ export function QueueView({
         </div>
       )}
 
-      {/* Filter Tabs */}
-      {queuedContacts.length > 0 && (
+      {/* Filter Tabs + Date/Batch Selector */}
+      {(queuedContacts.length > 0 || batches.length > 0) && (
         <>
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit">
-            {(['pending', 'interested', 'called', 'all'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setFilter(tab)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition ${
-                  filter === tab
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
-                    : 'text-[var(--text-muted)]'
-                }`}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit">
+              {(['pending', 'interested', 'called', 'all'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilter(tab)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition ${
+                    filter === tab
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+
+            {batches.length > 0 && (
+              <select
+                value={selectedBatch}
+                onChange={(e) => setSelectedBatch(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30"
               >
-                {tab}
-              </button>
-            ))}
+                <option value="all">All Batches (Newest Date First)</option>
+                {batches.map((b) => (
+                  <option key={b.key} value={b.key}>
+                    {b.date} · {b.name} ({b.count})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="surface-card rounded-3xl overflow-hidden divide-y divide-[var(--border-subtle)]">
@@ -337,6 +413,7 @@ export function QueueView({
                       <span className="font-mono">{formatPhoneDisplay(c.phone)}</span>
                       {c.company ? ` · ${c.company}` : ''}
                       {c.city ? ` · ${c.city}` : ''}
+                      {c.queueBatchDate ? ` · ${c.queueBatchDate}` : ''}
                     </div>
                   </div>
 
