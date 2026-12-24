@@ -15,6 +15,8 @@ export interface AppConfig {
   telnyxWebRtcSipUri: string;
   demoAiNumber: string;
   demoAiName: string;
+  geminiApiKey: string;
+  geminiModel: string;
   telnyxCallerId: string;
   telnyxCallerName: string;
   telnyxSipUsername: string;
@@ -47,6 +49,8 @@ export const config: AppConfig = {
   telnyxWebRtcSipUri: (process.env.TELNYX_WEBRTC_SIP_URI || '').trim(),
   demoAiNumber: (process.env.DEMO_AI_NUMBER || '+13343780005').trim(),
   demoAiName: (process.env.DEMO_AI_NAME || 'EnamelSoft AI Receptionist').trim(),
+  geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+  geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
   telnyxCallerId: (process.env.TELNYX_CALLER_ID || '').trim(),
   telnyxCallerName: (process.env.TELNYX_CALLER_NAME || 'PulseDial').trim(),
   telnyxSipUsername: (process.env.TELNYX_SIP_USERNAME || '').trim(),

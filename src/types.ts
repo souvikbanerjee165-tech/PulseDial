@@ -1,4 +1,4 @@
-export type NavTab = 'dialer' | 'recents' | 'contacts' | 'settings';
+export type NavTab = 'dialer' | 'queue' | 'recents' | 'contacts' | 'settings';
 
 export type TelnyxMode = 'token' | 'sip' | 'demo';
 
@@ -18,12 +18,49 @@ export type ActiveCallPhase =
   | 'held'
   | 'ended';
 
+export interface CallScript {
+  opener: string;
+  discoveryQuestions: string[];
+  valuePitch: string;
+  aiDemoTransition: string;
+  objections: Array<{ label: string; rebuttal: string }>;
+  generatedAt: string;
+  source: 'gemini' | 'template';
+}
+
+export interface CallAiReview {
+  score: number;
+  interestLevel: 'hot' | 'warm' | 'cold' | 'unknown';
+  summary: string;
+  positives: string[];
+  negatives: string[];
+  objections: Array<{ objection: string; betterResponse: string }>;
+  nextTimeTips: string[];
+  suggestedFollowUp: string;
+  transcript?: string;
+  model: string;
+  analyzedAt: string;
+}
+
+export interface SalesPlaybook {
+  productName: string;
+  demoNumber: string;
+  details: string;
+  updatedAt: string;
+}
+
 export interface Contact {
   id: string;
   name: string;
   phone: string;
   company?: string;
   email?: string;
+  city?: string;
+  priority?: 'high' | 'medium' | 'low';
+  queueOrder?: number;
+  queueStatus?: 'pending' | 'called' | 'skipped' | 'interested' | 'booked';
+  aiContext?: string;
+  aiScript?: CallScript;
   tags: string[];
   notes?: string;
   favorite: boolean;
@@ -66,6 +103,7 @@ export interface CallRecord {
   notes?: string;
   isDemo?: boolean;
   recording?: CallRecordingMeta;
+  aiReview?: CallAiReview;
   createdAt: string;
 }
 
@@ -78,6 +116,8 @@ export interface ServerStatus {
   demoBridgeReady?: boolean;
   demoAiNumber?: string;
   demoAiName?: string;
+  geminiConfigured?: boolean;
+  geminiModel?: string;
   callerId: string;
   callerName: string;
   defaultCountryCode: string;

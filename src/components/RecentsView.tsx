@@ -16,6 +16,10 @@ import {
   FolderOpen,
   List,
   Mail,
+  Sparkles,
+  ThumbsUp,
+  AlertTriangle,
+  Lightbulb,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { buildDemoEmailHref } from '../lib/demoShare';
@@ -38,6 +42,7 @@ interface RecentsViewProps {
   onUpdateCall: (id: string, patch: { disposition?: string; notes?: string }) => Promise<void>;
   onDeleteCall: (id: string) => Promise<void>;
   onDeleteRecording: (callId: string) => Promise<void>;
+  onAnalyzeCall: (callId: string) => Promise<void>;
   onClearCalls: () => Promise<void>;
 }
 
@@ -51,6 +56,7 @@ export function RecentsView({
   onUpdateCall,
   onDeleteCall,
   onDeleteRecording,
+  onAnalyzeCall,
   onClearCalls,
 }: RecentsViewProps) {
   const [filter, setFilter] = useState<'all' | 'recorded' | 'missed' | 'inbound' | 'outbound'>('all');
@@ -60,6 +66,23 @@ export function RecentsView({
   const [draftNotes, setDraftNotes] = useState('');
   const [draftDisposition, setDraftDisposition] = useState('');
   const [savedId, setSavedId] = useState<string | null>(null);
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
+  const [analyzeError, setAnalyzeError] = useState<Record<string, string>>({});
+
+  const handleAnalyze = async (callId: string) => {
+    setAnalyzingId(callId);
+    setAnalyzeError((prev) => ({ ...prev, [callId]: '' }));
+    try {
+      await onAnalyzeCall(callId);
+    } catch (err) {
+      setAnalyzeError((prev) => ({
+        ...prev,
+        [callId]: err instanceof Error ? err.message : 'Failed to analyze recording.',
+      }));
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -378,6 +401,12 @@ export function RecentsView({
                           {call.recording.ext}
                         </span>
                       )}
+                      {call.aiReview && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-violet-500/15 text-violet-700 dark:text-violet-300 shrink-0">
+                          <Sparkles className="w-2.5 h-2.5" />
+                          {call.aiReview.score}/10
+                        </span>
+                      )}
                       {call.disposition && (
                         <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] shrink-0">
                           {call.disposition}
@@ -485,6 +514,129 @@ export function RecentsView({
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleAnalyze(call.id)}
+                            disabled={analyzingId === call.id}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition disabled:opacity-50"
+                          >
+                            <Sparkles className={`w-3.5 h-3.5 ${analyzingId === call.id ? 'animate-spin' : ''}`} />
+                            <span>
+                              {analyzingId === call.id
+                                ? 'Gemini is listening…'
+                                : call.aiReview
+                                ? 'Re-analyze with Gemini'
+                                : 'Analyze with Gemini'}
+                            </span>
+                          </button>
+                          {analyzeError[call.id] && (
+                            <span className="text-[11px] text-rose-600 dark:text-rose-400">
+                              {analyzeError[call.id]}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Gemini Post-Call Coaching Review */}
+                    {call.aiReview && (
+                      <div className="rounded-2xl bg-[var(--bg-surface)] border border-violet-500/25 p-3.5 space-y-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+                            <Sparkles className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                            <span>Gemini Call Review</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded-full font-semibold bg-violet-500/15 text-violet-700 dark:text-violet-300">
+                              Score {call.aiReview.score}/10
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full font-medium capitalize bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                              {call.aiReview.interestLevel}
+                            </span>
+                          </div>
+                        </div>
+
+                        <p className="text-[var(--text-primary)] leading-relaxed">
+                          {call.aiReview.summary}
+                        </p>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {call.aiReview.positives.length > 0 && (
+                            <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/15 p-2.5">
+                              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-1">
+                                <ThumbsUp className="w-3 h-3" />
+                                <span>Positives</span>
+                              </div>
+                              <ul className="space-y-1 list-disc pl-3.5 text-[var(--text-secondary)]">
+                                {call.aiReview.positives.map((p, i) => (
+                                  <li key={i}>{p}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {call.aiReview.negatives.length > 0 && (
+                            <div className="rounded-xl bg-rose-500/8 border border-rose-500/15 p-2.5">
+                              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-400 mb-1">
+                                <AlertTriangle className="w-3 h-3" />
+                                <span>Improve</span>
+                              </div>
+                              <ul className="space-y-1 list-disc pl-3.5 text-[var(--text-secondary)]">
+                                {call.aiReview.negatives.map((n, i) => (
+                                  <li key={i}>{n}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+
+                        {call.aiReview.nextTimeTips.length > 0 && (
+                          <div className="rounded-xl bg-amber-500/8 border border-amber-500/15 p-2.5">
+                            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400 mb-1">
+                              <Lightbulb className="w-3 h-3" />
+                              <span>Keep in Mind Next Time</span>
+                            </div>
+                            <ul className="space-y-1 list-disc pl-3.5 text-[var(--text-secondary)]">
+                              {call.aiReview.nextTimeTips.map((t, i) => (
+                                <li key={i}>{t}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {call.aiReview.objections.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                              Objections &amp; Stronger Responses
+                            </div>
+                            {call.aiReview.objections.map((o, i) => (
+                              <div key={i} className="rounded-xl bg-[var(--bg-subtle)] p-2">
+                                <div className="font-medium text-[var(--text-primary)]">&ldquo;{o.objection}&rdquo;</div>
+                                <div className="text-[var(--text-secondary)] mt-0.5">→ {o.betterResponse}</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {call.aiReview.suggestedFollowUp && (
+                          <div className="text-[11px] text-[var(--text-secondary)] bg-[var(--bg-subtle)]/70 rounded-xl px-2.5 py-2">
+                            <span className="font-semibold text-[var(--text-primary)]">Next Step: </span>
+                            {call.aiReview.suggestedFollowUp}
+                          </div>
+                        )}
+
+                        {call.aiReview.transcript && (
+                          <details className="pt-1">
+                            <summary className="cursor-pointer text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                              View transcript
+                            </summary>
+                            <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-[var(--text-secondary)] bg-[var(--bg-subtle)] rounded-xl p-2.5 max-h-48 overflow-y-auto">
+                              {call.aiReview.transcript}
+                            </pre>
+                          </details>
+                        )}
                       </div>
                     )}
 

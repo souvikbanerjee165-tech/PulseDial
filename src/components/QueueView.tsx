@@ -1,0 +1,384 @@
+import { useMemo, useRef, useState } from 'react';
+import {
+  Sparkles,
+  Upload,
+  Phone,
+  FileText,
+  CheckCircle2,
+  SkipForward,
+  AlertCircle,
+  MapPin,
+  Flame,
+  Building2,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import { formatPhoneDisplay } from '../lib/phone';
+import type { Contact } from '../types';
+
+interface QueueViewProps {
+  contacts: Contact[];
+  geminiConfigured: boolean;
+  onContactsImported: (updated: Contact[]) => void;
+  onUpdateContact: (id: string, patch: Partial<Contact>) => Promise<void>;
+  onCall: (number: string, name?: string) => void;
+  onOpenTeleprompter: (contact: Contact) => void;
+}
+
+const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
+
+export function QueueView({
+  contacts,
+  geminiConfigured,
+  onContactsImported,
+  onUpdateContact,
+  onCall,
+  onOpenTeleprompter,
+}: QueueViewProps) {
+  const [markdown, setMarkdown] = useState('');
+  const [showImporter, setShowImporter] = useState(false);
+  const [parsing, setParsing] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState<'pending' | 'all' | 'interested' | 'called'>('pending');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const queuedContacts = useMemo(() => {
+    return contacts
+      .filter((c) => Boolean(c.queueOrder || c.aiContext || c.queueStatus))
+      .sort((a, b) => {
+        const ao = a.queueOrder ?? 999;
+        const bo = b.queueOrder ?? 999;
+        if (ao !== bo) return ao - bo;
+        const ap = PRIORITY_RANK[a.priority || 'medium'];
+        const bp = PRIORITY_RANK[b.priority || 'medium'];
+        return ap - bp;
+      });
+  }, [contacts]);
+
+  const filteredQueue = useMemo(() => {
+    return queuedContacts.filter((c) => {
+      const st = c.queueStatus || 'pending';
+      if (filter === 'pending') return st === 'pending';
+      if (filter === 'interested') return st === 'interested' || st === 'booked';
+      if (filter === 'called') return st === 'called' || st === 'skipped';
+      return true;
+    });
+  }, [queuedContacts, filter]);
+
+  const nextUp = useMemo(
+    () => queuedContacts.find((c) => (c.queueStatus || 'pending') === 'pending') || null,
+    [queuedContacts]
+  );
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    setMarkdown(text);
+    setShowImporter(true);
+  };
+
+  const handleParseWithGemini = async () => {
+    if (!markdown.trim()) return;
+    setParsing(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      const res = await api.parseMuseCallList(markdown.trim());
+      onContactsImported(res.contacts);
+      setStatusMsg(`Organized ${res.count} lead${res.count === 1 ? '' : 's'} into Today's Call Queue with full caller intel.`);
+      setMarkdown('');
+      setShowImporter(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to parse call list.');
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const priorityBadge = (p?: Contact['priority']) => {
+    if (p === 'high') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/12 text-rose-700 dark:text-rose-400">
+          <Flame className="w-2.5 h-2.5" />
+          P1 Hot
+        </span>
+      );
+    }
+    if (p === 'low') {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+          P3 Low
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-400">
+        P2 Warm
+      </span>
+    );
+  };
+
+  return (
+    <div className="px-4 py-4 sm:px-6 lg:py-8 max-w-4xl mx-auto w-full space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)] flex items-center gap-2">
+            <span>Call Queue</span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/12 text-violet-700 dark:text-violet-300">
+              <Sparkles className="w-3 h-3" />
+              AI Prep
+            </span>
+          </h1>
+          <p className="text-xs text-[var(--text-muted)] mt-0.5">
+            Upload your daily Muse <code className="font-mono">.md</code> list — Gemini prioritizes leads &amp; feeds the teleprompter.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".md,.markdown,.txt,text/markdown,text/plain"
+            className="hidden"
+            onChange={handleFileSelected}
+          />
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Upload .md</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowImporter((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition shadow-sm"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Paste List</span>
+          </button>
+        </div>
+      </div>
+
+      {!geminiConfigured && (
+        <div className="rounded-2xl bg-amber-500/10 border border-amber-500/25 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            Add <code className="font-mono font-semibold">GEMINI_API_KEY</code> to your local{' '}
+            <code className="font-mono">.env</code> file (gitignored, never pushed to GitHub) and restart the server to unlock automatic Muse <code className="font-mono">.md</code> parsing, tailored scripts, and post-call audio coaching.
+          </span>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          {statusMsg}
+        </div>
+      )}
+
+      {/* Markdown Importer Box */}
+      {(showImporter || queuedContacts.length === 0) && (
+        <div className="surface-card rounded-3xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+              <FileText className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+              <span>Import Today&apos;s Muse Markdown List</span>
+            </div>
+            {queuedContacts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowImporter(false)}
+                className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                Hide
+              </button>
+            )}
+          </div>
+          <textarea
+            value={markdown}
+            onChange={(e) => setMarkdown(e.target.value)}
+            rows={6}
+            placeholder="Upload a .md file above or paste your Muse call list here (names, clinic names, phones, notes, pain points, reviews, anything)..."
+            className="w-full rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] p-3.5 text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-violet-500/30 resize-y"
+          />
+          {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => void handleParseWithGemini()}
+              disabled={parsing || !markdown.trim()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition disabled:opacity-50"
+            >
+              <Sparkles className={`w-3.5 h-3.5 ${parsing ? 'animate-spin' : ''}`} />
+              <span>{parsing ? 'Gemini is organizing…' : 'Organize & Save Queue with Gemini'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Next Up Hero Card */}
+      {nextUp && (
+        <div className="rounded-3xl bg-gradient-to-br from-slate-900 to-slate-800 text-white p-5 shadow-lg border border-white/10 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-400">
+              Next Up · #{nextUp.queueOrder || 1}
+            </span>
+            {priorityBadge(nextUp.priority)}
+          </div>
+
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight">{nextUp.name}</h2>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 mt-0.5">
+              <span className="font-mono">{formatPhoneDisplay(nextUp.phone)}</span>
+              {nextUp.company && (
+                <span className="inline-flex items-center gap-1">
+                  · <Building2 className="w-3 h-3" /> {nextUp.company}
+                </span>
+              )}
+              {nextUp.city && (
+                <span className="inline-flex items-center gap-1">
+                  · <MapPin className="w-3 h-3" /> {nextUp.city}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {(nextUp.notes || nextUp.aiContext) && (
+            <p className="text-xs text-slate-300 leading-relaxed line-clamp-3">
+              {nextUp.notes || nextUp.aiContext}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => onCall(nextUp.phone, nextUp.name)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold transition shadow-md shadow-emerald-500/25"
+            >
+              <Phone className="w-4 h-4 fill-current" />
+              <span>Call Next</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenTeleprompter(nextUp)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/12 hover:bg-white/20 text-white text-xs font-medium transition"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+              <span>Teleprompter</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void onUpdateContact(nextUp.id, { queueStatus: 'called' })}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/8 hover:bg-white/15 text-slate-200 text-xs font-medium transition"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Mark Called</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void onUpdateContact(nextUp.id, { queueStatus: 'skipped' })}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/8 hover:bg-white/15 text-slate-300 text-xs font-medium transition"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              <span>Skip</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Filter Tabs */}
+      {queuedContacts.length > 0 && (
+        <>
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit">
+            {(['pending', 'interested', 'called', 'all'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setFilter(tab)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition ${
+                  filter === tab
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          <div className="surface-card rounded-3xl overflow-hidden divide-y divide-[var(--border-subtle)]">
+            {filteredQueue.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                No leads in this filter.
+              </div>
+            ) : (
+              filteredQueue.map((c) => (
+                <div key={c.id} className="px-4 py-3.5 flex items-center gap-3 hover:bg-[var(--bg-subtle)]/40 transition">
+                  <div className="w-7 text-center font-mono text-xs font-semibold text-[var(--text-muted)] shrink-0">
+                    {c.queueOrder ? `#${c.queueOrder}` : '•'}
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-medium text-[var(--text-primary)] truncate">
+                        {c.name}
+                      </span>
+                      {priorityBadge(c.priority)}
+                      {c.queueStatus && c.queueStatus !== 'pending' && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium capitalize bg-blue-500/10 text-blue-700 dark:text-blue-300">
+                          {c.queueStatus}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
+                      <span className="font-mono">{formatPhoneDisplay(c.phone)}</span>
+                      {c.company ? ` · ${c.company}` : ''}
+                      {c.city ? ` · ${c.city}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenTeleprompter(c)}
+                      className="p-2 rounded-xl bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 transition"
+                      title="Open tailored teleprompter"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                    </button>
+                    <select
+                      value={c.queueStatus || 'pending'}
+                      onChange={(e) =>
+                        void onUpdateContact(c.id, {
+                          queueStatus: e.target.value as Contact['queueStatus'],
+                        })
+                      }
+                      className="hidden sm:block px-2 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] focus:outline-none"
+                    >
+                      <option value="pending">Pending</option>
+                      <option value="called">Called</option>
+                      <option value="interested">Interested</option>
+                      <option value="booked">Booked</option>
+                      <option value="skipped">Skipped</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onCall(c.phone, c.name)}
+                      className="w-9 h-9 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500 hover:text-white flex items-center justify-center transition"
+                      title={`Call ${c.name}`}
+                    >
+                      <Phone className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

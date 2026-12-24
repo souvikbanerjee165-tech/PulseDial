@@ -3,17 +3,21 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Firestore, FieldValue } from '@google-cloud/firestore';
 import { config } from './config.js';
-import type { CallRecord, Contact } from './types.js';
+import type { CallRecord, Contact, SalesPlaybook } from './types.js';
 
 export interface DataStore {
   mode: 'file' | 'firestore';
   init(): Promise<void>;
+  getPlaybook(): Promise<SalesPlaybook>;
+  savePlaybook(patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>): Promise<SalesPlaybook>;
   listContacts(): Promise<Contact[]>;
   getContact(id: string): Promise<Contact | null>;
+  findContactByPhone(phone: string): Promise<Contact | null>;
   createContact(input: Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>): Promise<Contact>;
   updateContact(id: string, patch: Partial<Omit<Contact, 'id' | 'createdAt'>>): Promise<Contact | null>;
   deleteContact(id: string): Promise<boolean>;
   importContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]>;
+  upsertQueueContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]>;
   listCalls(limit?: number): Promise<CallRecord[]>;
   getCall(id: string): Promise<CallRecord | null>;
   createCall(input: Omit<CallRecord, 'id' | 'createdAt'>): Promise<CallRecord>;
@@ -25,6 +29,23 @@ export interface DataStore {
 interface FileSchema {
   contacts: Contact[];
   calls: CallRecord[];
+  playbook?: SalesPlaybook;
+}
+
+function defaultPlaybook(): SalesPlaybook {
+  return {
+    productName: 'EnamelSoft Dental AI Receptionist',
+    demoNumber: config.demoAiNumber || '+13343780005',
+    details: [
+      'Product: EnamelSoft — 24/7 AI Dental Receptionist that answers every incoming patient call in under 1 second in a natural human voice.',
+      'Core Pain Solved: Dental practices miss 20-35% of calls during check-ins, lunch breaks, and after hours — each missed new patient costs hundreds to thousands in lifetime value.',
+      'Key Benefits: Never misses a call, answers insurance/hours/services FAQs, handles emergencies, books/reschedules appointments, and frees up the front desk.',
+      'Best Demo Move: Offer to bring the live AI receptionist directly onto the call for 60 seconds (tap Bring in AI Receptionist) so the dentist can test it like a real patient while you listen muted.',
+      'Tone: Friendly, brief, founder-to-doctor, never pushy or overly scripted. Keep opener under 20 seconds.',
+      'Common Objections: Already have front desk staff (we handle overflow/after-hours/lunch), Too expensive (1 saved new patient pays for it), Send me info (email clickable tel: demo link), Busy right now (book 2-min callback).',
+    ].join('\n'),
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 function nowIso(): string {
@@ -151,11 +172,33 @@ class LocalFileStore implements DataStore {
       this.data = {
         contacts: Array.isArray(parsed.contacts) ? parsed.contacts : [],
         calls: Array.isArray(parsed.calls) ? parsed.calls : [],
+        playbook: parsed.playbook || defaultPlaybook(),
       };
     } catch {
-      this.data = buildSeedData();
+      this.data = { ...buildSeedData(), playbook: defaultPlaybook() };
       await this.persist();
     }
+  }
+
+  async getPlaybook(): Promise<SalesPlaybook> {
+    if (!this.data.playbook) {
+      this.data.playbook = defaultPlaybook();
+      await this.persist();
+    }
+    return this.data.playbook;
+  }
+
+  async savePlaybook(
+    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>
+  ): Promise<SalesPlaybook> {
+    const current = await this.getPlaybook();
+    this.data.playbook = {
+      ...current,
+      ...patch,
+      updatedAt: nowIso(),
+    };
+    await this.persist();
+    return this.data.playbook;
   }
 
   private persist(): Promise<void> {
@@ -177,6 +220,12 @@ class LocalFileStore implements DataStore {
 
   async getContact(id: string): Promise<Contact | null> {
     return this.data.contacts.find((c) => c.id === id) || null;
+  }
+
+  async findContactByPhone(phone: string): Promise<Contact | null> {
+    const key = normalizePhoneKey(phone);
+    if (!key) return null;
+    return this.data.contacts.find((c) => normalizePhoneKey(c.phone) === key) || null;
   }
 
   async createContact(input: Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>): Promise<Contact> {
@@ -246,6 +295,64 @@ class LocalFileStore implements DataStore {
     return added;
   }
 
+  async upsertQueueContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]> {
+    const ts = nowIso();
+    const touched: Contact[] = [];
+    let order = 1;
+
+    for (const item of items) {
+      const phone = item.phone?.trim();
+      const name = item.name?.trim();
+      if (!phone || !name) continue;
+      const key = normalizePhoneKey(phone);
+      const existingIdx = this.data.contacts.findIndex((c) => normalizePhoneKey(c.phone) === key);
+
+      if (existingIdx >= 0) {
+        const prev = this.data.contacts[existingIdx];
+        const mergedTags = Array.from(new Set([...(prev.tags || []), ...(item.tags || [])]));
+        const updated: Contact = {
+          ...prev,
+          name: prev.name || name,
+          company: item.company || prev.company,
+          email: item.email || prev.email,
+          city: item.city || prev.city,
+          priority: item.priority || prev.priority || 'medium',
+          queueOrder: order++,
+          queueStatus: prev.queueStatus === 'booked' ? 'booked' : 'pending',
+          aiContext: item.aiContext || prev.aiContext,
+          notes: item.notes || prev.notes,
+          tags: mergedTags,
+          updatedAt: ts,
+        };
+        this.data.contacts[existingIdx] = updated;
+        touched.push(updated);
+      } else {
+        const created: Contact = {
+          id: createId(),
+          name,
+          phone,
+          company: item.company,
+          email: item.email,
+          city: item.city,
+          priority: item.priority || 'medium',
+          queueOrder: order++,
+          queueStatus: 'pending',
+          aiContext: item.aiContext,
+          tags: Array.isArray(item.tags) ? item.tags.filter(Boolean) : [],
+          notes: item.notes,
+          favorite: Boolean(item.favorite),
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        this.data.contacts.push(created);
+        touched.push(created);
+      }
+    }
+
+    if (touched.length > 0) await this.persist();
+    return touched;
+  }
+
   async listCalls(limit = 200): Promise<CallRecord[]> {
     return [...this.data.calls]
       .sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime())
@@ -302,16 +409,35 @@ class FirestoreStore implements DataStore {
   private db: Firestore;
   private contactsCol: string;
   private callsCol: string;
+  private metaCol: string;
 
   constructor() {
     this.db = new Firestore(config.gcpProjectId ? { projectId: config.gcpProjectId } : undefined);
     this.contactsCol = `${config.firestorePrefix}_contacts`;
     this.callsCol = `${config.firestorePrefix}_calls`;
+    this.metaCol = `${config.firestorePrefix}_meta`;
   }
 
   async init(): Promise<void> {
     // Lightweight connectivity check; collections are created on first write.
     await this.db.collection(this.contactsCol).limit(1).get();
+  }
+
+  async getPlaybook(): Promise<SalesPlaybook> {
+    const doc = await this.db.collection(this.metaCol).doc('playbook').get();
+    if (doc.exists) return doc.data() as SalesPlaybook;
+    const pb = defaultPlaybook();
+    await this.db.collection(this.metaCol).doc('playbook').set(pb);
+    return pb;
+  }
+
+  async savePlaybook(
+    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>
+  ): Promise<SalesPlaybook> {
+    const current = await this.getPlaybook();
+    const updated: SalesPlaybook = { ...current, ...patch, updatedAt: nowIso() };
+    await this.db.collection(this.metaCol).doc('playbook').set(updated);
+    return updated;
   }
 
   async listContacts(): Promise<Contact[]> {
@@ -326,6 +452,13 @@ class FirestoreStore implements DataStore {
   async getContact(id: string): Promise<Contact | null> {
     const doc = await this.db.collection(this.contactsCol).doc(id).get();
     return doc.exists ? (doc.data() as Contact) : null;
+  }
+
+  async findContactByPhone(phone: string): Promise<Contact | null> {
+    const key = normalizePhoneKey(phone);
+    if (!key) return null;
+    const all = await this.listContacts();
+    return all.find((c) => normalizePhoneKey(c.phone) === key) || null;
   }
 
   async createContact(input: Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>): Promise<Contact> {
@@ -396,6 +529,66 @@ class FirestoreStore implements DataStore {
 
     if (added.length > 0) await batch.commit();
     return added;
+  }
+
+  async upsertQueueContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]> {
+    const existing = await this.listContacts();
+    const byKey = new Map(existing.map((c) => [normalizePhoneKey(c.phone), c]));
+    const ts = nowIso();
+    const touched: Contact[] = [];
+    const batch = this.db.batch();
+    let order = 1;
+
+    for (const item of items) {
+      const phone = item.phone?.trim();
+      const name = item.name?.trim();
+      if (!phone || !name) continue;
+      const key = normalizePhoneKey(phone);
+      const prev = byKey.get(key);
+      if (prev) {
+        const updated: Contact = {
+          ...prev,
+          name: prev.name || name,
+          company: item.company || prev.company,
+          email: item.email || prev.email,
+          city: item.city || prev.city,
+          priority: item.priority || prev.priority || 'medium',
+          queueOrder: order++,
+          queueStatus: prev.queueStatus === 'booked' ? 'booked' : 'pending',
+          aiContext: item.aiContext || prev.aiContext,
+          notes: item.notes || prev.notes,
+          tags: Array.from(new Set([...(prev.tags || []), ...(item.tags || [])])),
+          updatedAt: ts,
+        };
+        batch.set(this.db.collection(this.contactsCol).doc(updated.id), updated);
+        byKey.set(key, updated);
+        touched.push(updated);
+      } else {
+        const created: Contact = {
+          id: createId(),
+          name,
+          phone,
+          company: item.company,
+          email: item.email,
+          city: item.city,
+          priority: item.priority || 'medium',
+          queueOrder: order++,
+          queueStatus: 'pending',
+          aiContext: item.aiContext,
+          tags: Array.isArray(item.tags) ? item.tags.filter(Boolean) : [],
+          notes: item.notes,
+          favorite: Boolean(item.favorite),
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        batch.set(this.db.collection(this.contactsCol).doc(created.id), created);
+        byKey.set(key, created);
+        touched.push(created);
+      }
+    }
+
+    if (touched.length > 0) await batch.commit();
+    return touched;
   }
 
   async listCalls(limit = 200): Promise<CallRecord[]> {

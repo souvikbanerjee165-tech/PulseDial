@@ -7,18 +7,23 @@ import {
   PhoneCall,
   Sun,
   Moon,
+  Sparkles,
 } from 'lucide-react';
 import { api, ApiError } from './lib/api';
+import { findContactByNumber } from './lib/phone';
 import { useSoftphone } from './hooks/useSoftphone';
 import { AuthGate } from './components/AuthGate';
 import { DialerView } from './components/DialerView';
+import { QueueView } from './components/QueueView';
 import { RecentsView } from './components/RecentsView';
 import { ContactsView } from './components/ContactsView';
 import { SettingsView } from './components/SettingsView';
 import { ContactModal } from './components/ContactModal';
 import { CallOverlay } from './components/CallOverlay';
+import { TeleprompterSheet } from './components/TeleprompterSheet';
 import type {
   CallRecord,
+  CallScript,
   Contact,
   LocalClientSettings,
   NavTab,
@@ -69,6 +74,12 @@ export default function App() {
 
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [editingContact, setEditingContact] = useState<Partial<Contact> | null>(null);
+  const [teleprompterOpen, setTeleprompterOpen] = useState(false);
+  const [teleprompterTarget, setTeleprompterTarget] = useState<{
+    contact?: Contact | null;
+    phone?: string;
+    name?: string;
+  }>({});
 
   // Sync theme class on document root
   useEffect(() => {
@@ -218,6 +229,39 @@ export default function App() {
     setCalls([]);
   };
 
+  const handleAnalyzeCall = async (callId: string) => {
+    const res = await api.analyzeCallRecording(callId);
+    setCalls((prev) => prev.map((c) => (c.id === callId ? res.call : c)));
+  };
+
+  const handlePatchContact = async (id: string, patch: Partial<Contact>) => {
+    const updated = await api.updateContact(id, patch);
+    setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+  };
+
+  const handleQueueImported = (imported: Contact[]) => {
+    setContacts((prev) => {
+      const byId = new Map(prev.map((c) => [c.id, c]));
+      for (const c of imported) byId.set(c.id, c);
+      return Array.from(byId.values()).sort((a, b) =>
+        a.favorite === b.favorite ? a.name.localeCompare(b.name) : a.favorite ? -1 : 1
+      );
+    });
+  };
+
+  const handleScriptSaved = (contactId: string, script: CallScript) => {
+    setContacts((prev) => prev.map((c) => (c.id === contactId ? { ...c, aiScript: script } : c)));
+  };
+
+  const openTeleprompterFor = (opts: { contact?: Contact | null; phone?: string; name?: string }) => {
+    const matched =
+      opts.contact ||
+      (opts.phone ? findContactByNumber(contacts, opts.phone) : undefined) ||
+      null;
+    setTeleprompterTarget({ contact: matched, phone: opts.phone, name: opts.name });
+    setTeleprompterOpen(true);
+  };
+
   const handleLogout = async () => {
     softphone.disconnect();
     await api.logout();
@@ -249,9 +293,18 @@ export default function App() {
   }
 
   const missedBadge = calls.filter((c) => c.status === 'missed').length;
+  const pendingQueueBadge = contacts.filter(
+    (c) => Boolean(c.queueOrder || c.queueStatus) && (c.queueStatus || 'pending') === 'pending'
+  ).length;
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'dialer', label: 'Keypad', icon: <Grid3X3 className="w-5 h-5" /> },
+    {
+      id: 'queue',
+      label: 'Queue',
+      icon: <Sparkles className="w-5 h-5" />,
+      badge: pendingQueueBadge > 0 ? pendingQueueBadge : undefined,
+    },
     {
       id: 'recents',
       label: 'Recents',
@@ -389,6 +442,17 @@ export default function App() {
           />
         )}
 
+        {tab === 'queue' && (
+          <QueueView
+            contacts={contacts}
+            geminiConfigured={Boolean(serverStatus?.geminiConfigured)}
+            onContactsImported={handleQueueImported}
+            onUpdateContact={handlePatchContact}
+            onCall={(num, name) => void softphone.placeCall(num, name)}
+            onOpenTeleprompter={(c) => openTeleprompterFor({ contact: c })}
+          />
+        )}
+
         {tab === 'recents' && (
           <RecentsView
             calls={calls}
@@ -400,6 +464,7 @@ export default function App() {
             onUpdateCall={handleUpdateCall}
             onDeleteCall={handleDeleteCall}
             onDeleteRecording={handleDeleteRecording}
+            onAnalyzeCall={handleAnalyzeCall}
             onClearCalls={handleClearCalls}
           />
         )}
@@ -432,7 +497,7 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav className="lg:hidden grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0 safe-bottom pt-1.5 px-2">
+      <nav className="lg:hidden grid grid-cols-5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0 safe-bottom pt-1.5 px-1">
         {navItems.map((item) => {
           const active = tab === item.id;
           return (
@@ -479,9 +544,25 @@ export default function App() {
           onToggleRecording={() => void softphone.toggleRecording()}
           onInviteAi={() => void softphone.inviteAiDemo()}
           onDropAi={() => void softphone.dropAiDemo()}
+          onOpenTeleprompter={() =>
+            openTeleprompterFor({
+              phone: softphone.activeCall?.remoteNumber,
+              name: softphone.activeCall?.remoteName,
+            })
+          }
           onSendDtmf={softphone.sendDtmf}
         />
       )}
+
+      {/* Tailored AI Teleprompter Drawer / Modal */}
+      <TeleprompterSheet
+        open={teleprompterOpen}
+        contact={teleprompterTarget.contact}
+        phone={teleprompterTarget.phone}
+        name={teleprompterTarget.name}
+        onClose={() => setTeleprompterOpen(false)}
+        onScriptSaved={handleScriptSaved}
+      />
     </div>
   );
 }

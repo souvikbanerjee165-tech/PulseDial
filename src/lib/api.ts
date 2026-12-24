@@ -1,4 +1,13 @@
-import type { CallRecord, Contact, DemoBridgeSession, ServerStatus, VerifyResponse } from '../types';
+import type {
+  CallAiReview,
+  CallRecord,
+  CallScript,
+  Contact,
+  DemoBridgeSession,
+  SalesPlaybook,
+  ServerStatus,
+  VerifyResponse,
+} from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -176,4 +185,39 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+
+  getPlaybook: () =>
+    request<{ playbook: SalesPlaybook; geminiConfigured: boolean; geminiModel: string }>('/api/playbook'),
+
+  savePlaybook: async (patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details'>>) =>
+    (
+      await request<{ playbook: SalesPlaybook }>('/api/playbook', {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      })
+    ).playbook,
+
+  parseMuseCallList: (markdown: string) =>
+    request<{ count: number; contacts: Contact[] }>('/api/ai/parse-list', {
+      method: 'POST',
+      body: JSON.stringify({ markdown }),
+    }),
+
+  generateScript: (payload: {
+    contactId?: string;
+    phone?: string;
+    name?: string;
+    company?: string;
+    customNote?: string;
+  }) =>
+    request<{ script: CallScript; contactId?: string }>('/api/ai/script', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  analyzeCallRecording: (callId: string) =>
+    request<{ call: CallRecord; aiReview: CallAiReview }>(
+      `/api/calls/${encodeURIComponent(callId)}/analyze`,
+      { method: 'POST', body: '{}' }
+    ),
 };

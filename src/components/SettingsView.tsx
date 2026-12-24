@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Wifi,
   RefreshCw,
@@ -24,6 +24,7 @@ import type {
   ConnectionStatus,
   LocalClientSettings,
   RecordingQuality,
+  SalesPlaybook,
   ServerStatus,
   VerifyResponse,
 } from '../types';
@@ -53,7 +54,35 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyResponse | null>(null);
+  const [playbook, setPlaybook] = useState<SalesPlaybook | null>(null);
+  const [playbookSaved, setPlaybookSaved] = useState(false);
+  const [savingPlaybook, setSavingPlaybook] = useState(false);
   const recFormat = selectRecorderFormat(settings.recordingQuality);
+
+  useEffect(() => {
+    api
+      .getPlaybook()
+      .then((res) => setPlaybook(res.playbook))
+      .catch(() => {});
+  }, []);
+
+  const handleSavePlaybook = async () => {
+    if (!playbook) return;
+    setSavingPlaybook(true);
+    setPlaybookSaved(false);
+    try {
+      const saved = await api.savePlaybook({
+        productName: playbook.productName,
+        demoNumber: playbook.demoNumber,
+        details: playbook.details,
+      });
+      setPlaybook(saved);
+      setPlaybookSaved(true);
+      window.setTimeout(() => setPlaybookSaved(false), 1800);
+    } finally {
+      setSavingPlaybook(false);
+    }
+  };
 
   const handleVerifyApi = async () => {
     setVerifying(true);
@@ -213,6 +242,83 @@ export function SettingsView({
                 ))}
               </div>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Gemini Call Intelligence & EnamelSoft Sales Playbook */}
+      <div className="surface-card rounded-3xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+              <span>Gemini Call Intelligence &amp; Sales Playbook</span>
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              Gemini reads this knowledge base when parsing Muse <code className="font-mono">.md</code> lists, writing teleprompter scripts, and reviewing call recordings.
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-full text-[10px] font-semibold ${
+              serverStatus?.geminiConfigured
+                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                : 'bg-amber-500/12 text-amber-700 dark:text-amber-400'
+            }`}
+          >
+            {serverStatus?.geminiConfigured
+              ? `Gemini Ready (${serverStatus.geminiModel || 'flash'})`
+              : 'Add GEMINI_API_KEY in .env'}
+          </span>
+        </div>
+
+        {playbook && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block">
+                <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Product Name
+                </span>
+                <input
+                  value={playbook.productName}
+                  onChange={(e) => setPlaybook({ ...playbook, productName: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Live Demo Line
+                </span>
+                <input
+                  value={playbook.demoNumber}
+                  onChange={(e) => setPlaybook({ ...playbook, demoNumber: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                />
+              </label>
+            </div>
+
+            <label className="block">
+              <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                Product Details, Pricing, Pain Points &amp; Objection Notes
+              </span>
+              <textarea
+                rows={6}
+                value={playbook.details}
+                onChange={(e) => setPlaybook({ ...playbook, details: e.target.value })}
+                placeholder="Paste everything about EnamelSoft so Gemini knows how to pitch, handle objections, and coach your calls..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs leading-relaxed text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30 resize-y"
+              />
+            </label>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void handleSavePlaybook()}
+                disabled={savingPlaybook}
+                className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition disabled:opacity-50"
+              >
+                {playbookSaved ? 'Playbook Saved ✓' : savingPlaybook ? 'Saving…' : 'Save Playbook'}
+              </button>
+            </div>
           </div>
         )}
       </div>

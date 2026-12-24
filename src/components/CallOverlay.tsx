@@ -34,6 +34,7 @@ interface CallOverlayProps {
   onToggleRecording: () => void;
   onInviteAi: () => void;
   onDropAi: () => void;
+  onOpenTeleprompter: () => void;
   onSendDtmf: (digit: string) => void;
 }
 
@@ -48,6 +49,7 @@ export function CallOverlay({
   onToggleRecording,
   onInviteAi,
   onDropAi,
+  onOpenTeleprompter,
   onSendDtmf,
 }: CallOverlayProps) {
   const [showDtmf, setShowDtmf] = useState(false);
@@ -311,8 +313,16 @@ export function CallOverlay({
               </>
             )}
 
-            {/* Zero-SMS backup sharing (Email tel: link / iPhone Share / vCard) */}
-            <div className="flex items-center justify-center gap-2">
+            {/* Zero-SMS backup sharing + Live Teleprompter */}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenTeleprompter}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/25 text-[11px] font-medium text-violet-100 transition"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                <span>Script</span>
+              </button>
               <a
                 href={buildDemoEmailHref({
                   demoNumber: demoAiNumber,

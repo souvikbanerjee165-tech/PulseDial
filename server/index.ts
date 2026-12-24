@@ -20,6 +20,12 @@ import {
   streamRecordingAudio,
 } from './recordings.js';
 import { demoConferenceManager, isDemoBridgeConfigured } from './conference.js';
+import {
+  analyzeCallRecording,
+  generateCallScript,
+  isGeminiConfigured,
+  parseCallListMarkdown,
+} from './gemini.js';
 import type { CallDirection, CallStatus, TelnyxStatus } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -133,6 +139,8 @@ async function bootstrap() {
       demoBridgeReady: isDemoBridgeConfigured(),
       demoAiNumber: config.demoAiNumber,
       demoAiName: config.demoAiName,
+      geminiConfigured: isGeminiConfigured(),
+      geminiModel: config.geminiModel,
       callerId: config.telnyxCallerId,
       callerName: config.telnyxCallerName,
       defaultCountryCode: config.defaultCountryCode,
@@ -276,6 +284,11 @@ async function bootstrap() {
     if (typeof req.body?.phone === 'string') patch.phone = req.body.phone.trim();
     if (typeof req.body?.company === 'string') patch.company = req.body.company.trim() || undefined;
     if (typeof req.body?.email === 'string') patch.email = req.body.email.trim() || undefined;
+    if (typeof req.body?.city === 'string') patch.city = req.body.city.trim() || undefined;
+    if (typeof req.body?.priority === 'string') patch.priority = req.body.priority;
+    if (typeof req.body?.queueOrder === 'number') patch.queueOrder = req.body.queueOrder;
+    if (typeof req.body?.queueStatus === 'string') patch.queueStatus = req.body.queueStatus;
+    if (typeof req.body?.aiContext === 'string') patch.aiContext = req.body.aiContext.trim() || undefined;
     if (typeof req.body?.notes === 'string') patch.notes = req.body.notes.trim() || undefined;
     if (Array.isArray(req.body?.tags)) {
       patch.tags = req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean);
@@ -467,6 +480,114 @@ async function bootstrap() {
     await deleteRecordingFile(call.recording.relativePath);
     const updated = await store.updateCall(call.id, { recording: undefined });
     res.json({ ok: true, call: updated });
+  });
+
+  // Sales Playbook (EnamelSoft Knowledge Base)
+  api.get('/playbook', async (_req, res) => {
+    const playbook = await store.getPlaybook();
+    res.json({ playbook, geminiConfigured: isGeminiConfigured(), geminiModel: config.geminiModel });
+  });
+
+  api.put('/playbook', async (req, res) => {
+    const patch: Record<string, string> = {};
+    if (typeof req.body?.productName === 'string') patch.productName = req.body.productName.trim();
+    if (typeof req.body?.demoNumber === 'string') patch.demoNumber = req.body.demoNumber.trim();
+    if (typeof req.body?.details === 'string') patch.details = req.body.details;
+    const playbook = await store.savePlaybook(patch);
+    res.json({ playbook });
+  });
+
+  // Parse daily Muse .md call list with Gemini -> prioritize & upsert into Contacts Queue
+  api.post('/ai/parse-list', async (req, res) => {
+    try {
+      const markdown = typeof req.body?.markdown === 'string' ? req.body.markdown.trim() : '';
+      if (!markdown) {
+        res.status(400).json({ error: 'Please upload or paste a Markdown (.md) call list.' });
+        return;
+      }
+      const playbook = await store.getPlaybook();
+      const leads = await parseCallListMarkdown({ markdown, playbook });
+      if (leads.length === 0) {
+        res.status(400).json({ error: 'No contacts with phone numbers were found in that Markdown.' });
+        return;
+      }
+      const saved = await store.upsertQueueContacts(
+        leads.map((l) => ({
+          ...l,
+          favorite: l.priority === 'high',
+        }))
+      );
+      res.status(201).json({ count: saved.length, contacts: saved });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to parse call list with Gemini.',
+      });
+    }
+  });
+
+  // Generate tailored teleprompter script for a contact/number
+  api.post('/ai/script', async (req, res) => {
+    try {
+      const contactId = typeof req.body?.contactId === 'string' ? req.body.contactId : '';
+      const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim() : '';
+
+      let contact = contactId ? await store.getContact(contactId) : null;
+      if (!contact && phone) {
+        contact = await store.findContactByPhone(phone);
+      }
+
+      const playbook = await store.getPlaybook();
+      const allCalls = await store.listCalls(200);
+      const pastCalls = contact
+        ? allCalls.filter((c) => c.remoteNumber.replace(/\D/g, '').slice(-10) === contact!.phone.replace(/\D/g, '').slice(-10))
+        : [];
+
+      const script = await generateCallScript({
+        contact: contact || {
+          name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+          company: typeof req.body?.company === 'string' ? req.body.company : undefined,
+          phone,
+        },
+        playbook,
+        pastCalls,
+        customNote: customNote || undefined,
+      });
+
+      if (contact) {
+        await store.updateContact(contact.id, { aiScript: script });
+      }
+
+      res.json({ script, contactId: contact?.id });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to generate call script.',
+      });
+    }
+  });
+
+  // Gemini listens to saved call recording & writes positives / negatives / tips / transcript
+  api.post('/calls/:id/analyze', async (req, res) => {
+    try {
+      const call = await store.getCall(req.params.id);
+      if (!call) {
+        res.status(404).json({ error: 'Call record not found.' });
+        return;
+      }
+      if (!call.recording) {
+        res.status(400).json({ error: 'This call has no recording to analyze.' });
+        return;
+      }
+      const contact = await store.findContactByPhone(call.remoteNumber);
+      const playbook = await store.getPlaybook();
+      const aiReview = await analyzeCallRecording({ call, contact, playbook });
+      const updated = await store.updateCall(call.id, { aiReview });
+      res.json({ call: updated, aiReview });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to analyze recording with Gemini.',
+      });
+    }
   });
 
   app.use('/api', api);
