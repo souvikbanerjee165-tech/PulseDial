@@ -1,0 +1,414 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { config, getTelnyxMode } from './config.js';
+import {
+  clearSessionCookie,
+  createSessionToken,
+  isRequestAuthenticated,
+  requireAuth,
+  setSessionCookie,
+  verifyPasscode,
+} from './auth.js';
+import { createStore } from './store.js';
+import { mintWebRtcCredentials, verifyTelnyxConnection } from './telnyx.js';
+import {
+  deleteRecordingFile,
+  ensureRecordingsRoot,
+  saveCallRecording,
+  streamRecordingAudio,
+} from './recordings.js';
+import type { CallDirection, CallStatus, TelnyxStatus } from './types.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+async function bootstrap() {
+  const store = await createStore();
+  await ensureRecordingsRoot();
+  const app = express();
+
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+
+  // Public health check for Google Cloud Run probes
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'pulsedial',
+      storage: store.mode,
+      telnyxMode: getTelnyxMode(),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Auth status & passcode login
+  app.get('/api/auth/status', (req, res) => {
+    res.json({
+      authRequired: Boolean(config.appPasscode),
+      authenticated: isRequestAuthenticated(req),
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+    if (!config.appPasscode) {
+      res.json({ authenticated: true, authRequired: false });
+      return;
+    }
+    if (!verifyPasscode(passcode)) {
+      res.status(401).json({ error: 'Invalid passcode' });
+      return;
+    }
+    const token = createSessionToken();
+    setSessionCookie(res, token);
+    res.json({ authenticated: true, token });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  // Public webhook receiver for optional Telnyx Call Control / CDR events
+  app.post('/api/telnyx/webhooks', async (req, res) => {
+    try {
+      const event = req.body?.data;
+      const eventType = event?.event_type;
+      const payload = event?.payload;
+
+      if (eventType === 'call.hangup' && payload) {
+        const direction: CallDirection = payload.direction === 'incoming' ? 'inbound' : 'outbound';
+        const remoteNumber = direction === 'inbound' ? payload.from || 'Unknown' : payload.to || 'Unknown';
+        const startMs = payload.start_time ? new Date(payload.start_time).getTime() : Date.now();
+        const endMs = payload.end_time ? new Date(payload.end_time).getTime() : Date.now();
+        const durationSec = Math.max(0, Math.round((endMs - startMs) / 1000));
+        const status: CallStatus =
+          durationSec > 0 ? 'completed' : direction === 'inbound' ? 'missed' : 'canceled';
+
+        await store.createCall({
+          callControlId: payload.call_control_id,
+          telnyxCallId: payload.call_leg_id || payload.call_session_id,
+          direction,
+          status,
+          remoteNumber,
+          callerId: config.telnyxCallerId || (direction === 'inbound' ? payload.to : payload.from),
+          startedAt: payload.start_time || new Date().toISOString(),
+          endedAt: payload.end_time || new Date().toISOString(),
+          durationSec,
+          notes: payload.hangup_cause ? `Hangup: ${payload.hangup_cause}` : undefined,
+        });
+      }
+
+      res.status(200).json({ received: true });
+    } catch (err) {
+      console.error('Webhook handling error:', err);
+      res.status(200).json({ received: true });
+    }
+  });
+
+  // Protected API routes
+  const api = express.Router();
+  api.use(requireAuth);
+
+  // Telnyx status & token minting
+  api.get('/telnyx/status', (_req, res) => {
+    const status: TelnyxStatus = {
+      mode: getTelnyxMode(),
+      hasApiKey: Boolean(config.telnyxApiKey),
+      hasCredentialId: Boolean(config.telnyxCredentialId),
+      hasConnectionId: Boolean(config.telnyxConnectionId),
+      hasSipCredentials: Boolean(config.telnyxSipUsername && config.telnyxSipPassword),
+      callerId: config.telnyxCallerId,
+      callerName: config.telnyxCallerName,
+      defaultCountryCode: config.defaultCountryCode,
+      storageMode: store.mode,
+      authRequired: Boolean(config.appPasscode),
+      recordingsDir: config.recordingsDir,
+    };
+    res.json(status);
+  });
+
+  api.post('/telnyx/token', async (req, res) => {
+    try {
+      const result = await mintWebRtcCredentials({
+        callerId: typeof req.body?.callerId === 'string' ? req.body.callerId : undefined,
+        callerName: typeof req.body?.callerName === 'string' ? req.body.callerName : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to generate Telnyx login token';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  api.get('/telnyx/verify', async (_req, res) => {
+    const result = await verifyTelnyxConnection();
+    res.json(result);
+  });
+
+  // Contacts CRUD
+  api.get('/contacts', async (_req, res) => {
+    const contacts = await store.listContacts();
+    res.json({ contacts });
+  });
+
+  api.post('/contacts', async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    if (!name || !phone) {
+      res.status(400).json({ error: 'Name and phone number are required.' });
+      return;
+    }
+
+    const contact = await store.createContact({
+      name,
+      phone,
+      company: typeof req.body?.company === 'string' ? req.body.company.trim() || undefined : undefined,
+      email: typeof req.body?.email === 'string' ? req.body.email.trim() || undefined : undefined,
+      tags: Array.isArray(req.body?.tags)
+        ? req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean)
+        : [],
+      notes: typeof req.body?.notes === 'string' ? req.body.notes.trim() || undefined : undefined,
+      favorite: Boolean(req.body?.favorite),
+    });
+    res.status(201).json({ contact });
+  });
+
+  api.post('/contacts/import', async (req, res) => {
+    const items = Array.isArray(req.body?.contacts) ? req.body.contacts : [];
+    if (items.length === 0) {
+      res.status(400).json({ error: 'Provide a non-empty contacts array.' });
+      return;
+    }
+    const added = await store.importContacts(items.slice(0, 500));
+    res.status(201).json({ imported: added.length, contacts: added });
+  });
+
+  api.patch('/contacts/:id', async (req, res) => {
+    const { id } = req.params;
+    const patch: Record<string, unknown> = {};
+    if (typeof req.body?.name === 'string') patch.name = req.body.name.trim();
+    if (typeof req.body?.phone === 'string') patch.phone = req.body.phone.trim();
+    if (typeof req.body?.company === 'string') patch.company = req.body.company.trim() || undefined;
+    if (typeof req.body?.email === 'string') patch.email = req.body.email.trim() || undefined;
+    if (typeof req.body?.notes === 'string') patch.notes = req.body.notes.trim() || undefined;
+    if (Array.isArray(req.body?.tags)) {
+      patch.tags = req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean);
+    }
+    if (typeof req.body?.favorite === 'boolean') patch.favorite = req.body.favorite;
+
+    const contact = await store.updateContact(id, patch);
+    if (!contact) {
+      res.status(404).json({ error: 'Contact not found.' });
+      return;
+    }
+    res.json({ contact });
+  });
+
+  api.delete('/contacts/:id', async (req, res) => {
+    const deleted = await store.deleteContact(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Contact not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Recent Calls CRUD
+  api.get('/calls', async (req, res) => {
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
+    const calls = await store.listCalls(limit);
+    res.json({ calls });
+  });
+
+  api.post('/calls', async (req, res) => {
+    const direction: CallDirection = req.body?.direction === 'inbound' ? 'inbound' : 'outbound';
+    const validStatuses: CallStatus[] = ['completed', 'missed', 'declined', 'failed', 'canceled'];
+    const status: CallStatus = validStatuses.includes(req.body?.status) ? req.body.status : 'completed';
+    const remoteNumber = typeof req.body?.remoteNumber === 'string' ? req.body.remoteNumber.trim() : '';
+    if (!remoteNumber) {
+      res.status(400).json({ error: 'remoteNumber is required.' });
+      return;
+    }
+
+    const call = await store.createCall({
+      direction,
+      status,
+      remoteNumber,
+      remoteName: typeof req.body?.remoteName === 'string' ? req.body.remoteName.trim() || undefined : undefined,
+      callerId: typeof req.body?.callerId === 'string' ? req.body.callerId.trim() || undefined : undefined,
+      startedAt: typeof req.body?.startedAt === 'string' ? req.body.startedAt : new Date().toISOString(),
+      endedAt: typeof req.body?.endedAt === 'string' ? req.body.endedAt : undefined,
+      durationSec: Math.max(0, Math.round(Number(req.body?.durationSec) || 0)),
+      disposition: typeof req.body?.disposition === 'string' ? req.body.disposition.trim() || undefined : undefined,
+      notes: typeof req.body?.notes === 'string' ? req.body.notes.trim() || undefined : undefined,
+      isDemo: Boolean(req.body?.isDemo),
+      telnyxCallId: typeof req.body?.telnyxCallId === 'string' ? req.body.telnyxCallId : undefined,
+    });
+    res.status(201).json({ call });
+  });
+
+  api.patch('/calls/:id', async (req, res) => {
+    const patch: Record<string, unknown> = {};
+    if (typeof req.body?.disposition === 'string') patch.disposition = req.body.disposition.trim() || undefined;
+    if (typeof req.body?.notes === 'string') patch.notes = req.body.notes.trim() || undefined;
+    if (typeof req.body?.remoteName === 'string') patch.remoteName = req.body.remoteName.trim() || undefined;
+
+    const call = await store.updateCall(req.params.id, patch);
+    if (!call) {
+      res.status(404).json({ error: 'Call record not found.' });
+      return;
+    }
+    res.json({ call });
+  });
+
+  api.delete('/calls/:id', async (req, res) => {
+    const existing = await store.getCall(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Call record not found.' });
+      return;
+    }
+    if (existing.recording?.relativePath) {
+      await deleteRecordingFile(existing.recording.relativePath);
+    }
+    await store.deleteCall(req.params.id);
+    res.json({ ok: true });
+  });
+
+  api.delete('/calls', async (_req, res) => {
+    const allCalls = await store.listCalls(1000);
+    for (const c of allCalls) {
+      if (c.recording?.relativePath) {
+        await deleteRecordingFile(c.recording.relativePath);
+      }
+    }
+    await store.clearCalls();
+    res.json({ ok: true });
+  });
+
+  // Upload call recording organized as data/recordings/YYYY-MM-DD/<phone>/<file>
+  api.post(
+    '/calls/:id/recording',
+    express.raw({ type: ['audio/*', 'video/webm', 'video/mp4', 'application/octet-stream'], limit: '100mb' }),
+    async (req, res) => {
+      try {
+        const call = await store.getCall(req.params.id);
+        if (!call) {
+          res.status(404).json({ error: 'Call record not found.' });
+          return;
+        }
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (buffer.byteLength === 0) {
+          res.status(400).json({ error: 'Recording audio payload is empty.' });
+          return;
+        }
+
+        const mimeType =
+          (typeof req.query.mimeType === 'string' && req.query.mimeType) ||
+          (typeof req.headers['content-type'] === 'string' && req.headers['content-type']) ||
+          'audio/webm';
+        const durationSec = Number(req.query.durationSec || call.durationSec || 0);
+        const bitrateBps = req.query.bitrateBps ? Number(req.query.bitrateBps) : undefined;
+        const codecLabel = typeof req.query.codecLabel === 'string' ? req.query.codecLabel : undefined;
+
+        const recording = await saveCallRecording({
+          call,
+          buffer,
+          mimeType,
+          durationSec,
+          bitrateBps,
+          codecLabel,
+        });
+
+        const updated = await store.updateCall(call.id, { recording });
+        res.status(201).json({ call: updated, recording });
+      } catch (err) {
+        console.error('Failed to save recording:', err);
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to save recording',
+        });
+      }
+    }
+  );
+
+  // List all recordings organized by Date -> Phone Number
+  api.get('/recordings', async (_req, res) => {
+    const calls = await store.listCalls(500);
+    const withRec = calls.filter((c) => Boolean(c.recording));
+    const grouped: Record<string, Record<string, typeof withRec>> = {};
+    let totalBytes = 0;
+
+    for (const c of withRec) {
+      const rec = c.recording!;
+      totalBytes += rec.sizeBytes || 0;
+      if (!grouped[rec.dateFolder]) grouped[rec.dateFolder] = {};
+      if (!grouped[rec.dateFolder][rec.phoneFolder]) grouped[rec.dateFolder][rec.phoneFolder] = [];
+      grouped[rec.dateFolder][rec.phoneFolder].push(c);
+    }
+
+    res.json({
+      count: withRec.length,
+      totalBytes,
+      recordingsDir: config.recordingsDir,
+      grouped,
+    });
+  });
+
+  // Stream recording with HTTP 206 byte-range support (required for iPhone Safari)
+  api.get('/recordings/:callId/audio', async (req, res) => {
+    const call = await store.getCall(req.params.callId);
+    if (!call?.recording) {
+      res.status(404).json({ error: 'Recording not found.' });
+      return;
+    }
+    streamRecordingAudio(req, res, call.recording, false);
+  });
+
+  api.get('/recordings/:callId/download', async (req, res) => {
+    const call = await store.getCall(req.params.callId);
+    if (!call?.recording) {
+      res.status(404).json({ error: 'Recording not found.' });
+      return;
+    }
+    streamRecordingAudio(req, res, call.recording, true);
+  });
+
+  api.delete('/recordings/:callId', async (req, res) => {
+    const call = await store.getCall(req.params.callId);
+    if (!call?.recording) {
+      res.status(404).json({ error: 'Recording not found.' });
+      return;
+    }
+    await deleteRecordingFile(call.recording.relativePath);
+    const updated = await store.updateCall(call.id, { recording: undefined });
+    res.json({ ok: true, call: updated });
+  });
+
+  app.use('/api', api);
+
+  // Serve built Vite frontend in production
+  const distDir = path.resolve(__dirname, '..', 'dist');
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir, { maxAge: '1h', index: false }));
+    app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    app.get('/', (_req, res) => {
+      res.send('PulseDial API is running. Start Vite dev server or run npm run build.');
+    });
+  }
+
+  app.listen(config.port, '0.0.0.0', () => {
+    console.log(
+      `PulseDial server listening on http://0.0.0.0:${config.port} [storage=${store.mode}, telnyx=${getTelnyxMode()}, auth=${config.appPasscode ? 'enabled' : 'open'}]`
+    );
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('Failed to start PulseDial server:', err);
+  process.exit(1);
+});

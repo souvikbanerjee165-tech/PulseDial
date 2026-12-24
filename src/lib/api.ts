@@ -1,0 +1,133 @@
+import type { CallRecord, Contact, ServerStatus, VerifyResponse } from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init.headers || {}),
+    },
+  });
+
+  if (!res.ok) {
+    let msg = res.statusText || 'Request failed';
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) msg = body.error;
+    } catch {
+      // ignore json parse error
+    }
+    throw new ApiError(res.status, msg);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  authStatus: () => request<{ authRequired: boolean; authenticated: boolean }>('/api/auth/status'),
+  login: (passcode: string) =>
+    request<{ authenticated: boolean; token?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  telnyxStatus: () => request<ServerStatus>('/api/telnyx/status'),
+  telnyxVerify: () => request<VerifyResponse>('/api/telnyx/verify'),
+  telnyxToken: (callerId?: string, callerName?: string) =>
+    request<{
+      mode: 'token' | 'sip' | 'demo';
+      loginToken?: string;
+      login?: string;
+      password?: string;
+      callerId: string;
+      callerName: string;
+      message?: string;
+    }>('/api/telnyx/token', {
+      method: 'POST',
+      body: JSON.stringify({ callerId, callerName }),
+    }),
+
+  listContacts: async () => (await request<{ contacts: Contact[] }>('/api/contacts')).contacts,
+  createContact: async (payload: Partial<Contact> & { name: string; phone: string }) =>
+    (await request<{ contact: Contact }>('/api/contacts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })).contact,
+  updateContact: async (id: string, patch: Partial<Contact>) =>
+    (await request<{ contact: Contact }>(`/api/contacts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })).contact,
+  deleteContact: (id: string) =>
+    request<{ ok: boolean }>(`/api/contacts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  importContacts: (contacts: Array<Partial<Contact> & { name: string; phone: string }>) =>
+    request<{ imported: number; contacts: Contact[] }>('/api/contacts/import', {
+      method: 'POST',
+      body: JSON.stringify({ contacts }),
+    }),
+
+  listCalls: async () => (await request<{ calls: CallRecord[] }>('/api/calls')).calls,
+  createCall: async (payload: Omit<CallRecord, 'id' | 'createdAt'>) =>
+    (await request<{ call: CallRecord }>('/api/calls', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })).call,
+  updateCall: async (id: string, patch: Partial<Pick<CallRecord, 'disposition' | 'notes' | 'remoteName'>>) =>
+    (await request<{ call: CallRecord }>(`/api/calls/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })).call,
+  deleteCall: (id: string) =>
+    request<{ ok: boolean }>(`/api/calls/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearCalls: () => request<{ ok: boolean }>('/api/calls', { method: 'DELETE' }),
+
+  uploadRecording: async (
+    callId: string,
+    blob: Blob,
+    meta: { mimeType: string; durationSec: number; bitrateBps?: number; codecLabel?: string }
+  ): Promise<{ call: CallRecord; recording: CallRecord['recording'] }> => {
+    const qs = new URLSearchParams({
+      mimeType: meta.mimeType,
+      durationSec: String(Math.max(0, Math.round(meta.durationSec))),
+      ...(meta.bitrateBps ? { bitrateBps: String(meta.bitrateBps) } : {}),
+      ...(meta.codecLabel ? { codecLabel: meta.codecLabel } : {}),
+    });
+    const res = await fetch(`/api/calls/${encodeURIComponent(callId)}/recording?${qs.toString()}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': meta.mimeType.split(';')[0] || 'audio/webm',
+      },
+      body: blob,
+    });
+    if (!res.ok) {
+      let msg = res.statusText || 'Recording upload failed';
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) msg = body.error;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, msg);
+    }
+    return res.json() as Promise<{ call: CallRecord; recording: CallRecord['recording'] }>;
+  },
+
+  deleteRecording: (callId: string) =>
+    request<{ ok: boolean; call: CallRecord }>(`/api/recordings/${encodeURIComponent(callId)}`, {
+      method: 'DELETE',
+    }),
+
+  recordingAudioUrl: (callId: string) => `/api/recordings/${encodeURIComponent(callId)}/audio`,
+  recordingDownloadUrl: (callId: string) => `/api/recordings/${encodeURIComponent(callId)}/download`,
+};
