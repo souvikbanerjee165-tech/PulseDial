@@ -59,6 +59,9 @@ export interface TelnyxStatus {
   hasCredentialId: boolean;
   hasConnectionId: boolean;
   hasSipCredentials: boolean;
+  demoBridgeReady: boolean;
+  demoAiNumber: string;
+  demoAiName: string;
   callerId: string;
   callerName: string;
   defaultCountryCode: string;

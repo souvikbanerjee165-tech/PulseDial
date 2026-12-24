@@ -11,33 +11,62 @@ import {
   Maximize2,
   Sparkles,
   Disc,
+  Bot,
+  Mail,
+  Share2,
+  Check,
+  PhoneOff as DropIcon,
 } from 'lucide-react';
 import { formatDuration, formatPhoneDisplay, getInitials } from '../lib/phone';
+import { buildDemoEmailHref, downloadDemoVCard, shareDemoNumber } from '../lib/demoShare';
 import type { ActiveCallState } from '../types';
 
 const DTMF_PAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
 
 interface CallOverlayProps {
   call: ActiveCallState;
+  demoAiNumber: string;
+  demoAiName: string;
   onAnswer: () => void;
   onHangup: () => void;
   onToggleMute: () => void;
   onToggleHold: () => void;
   onToggleRecording: () => void;
+  onInviteAi: () => void;
+  onDropAi: () => void;
   onSendDtmf: (digit: string) => void;
 }
 
 export function CallOverlay({
   call,
+  demoAiNumber,
+  demoAiName,
   onAnswer,
   onHangup,
   onToggleMute,
   onToggleHold,
   onToggleRecording,
+  onInviteAi,
+  onDropAi,
   onSendDtmf,
 }: CallOverlayProps) {
   const [showDtmf, setShowDtmf] = useState(false);
   const [minimized, setMinimized] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<'shared' | 'copied' | null>(null);
+
+  const canUseAiBridge =
+    (call.phase === 'active' || call.phase === 'held') &&
+    (Boolean(call.bridgeSessionId) || call.isDemo);
+
+  const handleShareDemo = async () => {
+    const result = await shareDemoNumber({
+      demoNumber: demoAiNumber,
+      demoName: demoAiName,
+      recipientName: call.remoteName,
+    });
+    setShareFeedback(result);
+    window.setTimeout(() => setShareFeedback(null), 1800);
+  };
 
   const label = call.remoteName || formatPhoneDisplay(call.remoteNumber);
   const subtitle = call.remoteName ? formatPhoneDisplay(call.remoteNumber) : call.direction === 'inbound' ? 'Inbound Call' : 'Outbound Call';
@@ -240,6 +269,84 @@ export function CallOverlay({
               />
             </div>
           )
+        )}
+
+        {/* In-call AI Demo Bridge Status & Controls */}
+        {!showDtmf && call.phase === 'active' && (
+          <div className="mb-5 space-y-2.5 max-w-[320px] mx-auto w-full">
+            {canUseAiBridge && (
+              <>
+                {call.aiState === 'connected' ? (
+                  <button
+                    type="button"
+                    onClick={onDropAi}
+                    className="w-full py-2.5 px-4 rounded-2xl bg-violet-600 hover:bg-violet-500 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-lg shadow-violet-600/30 transition"
+                  >
+                    <DropIcon className="w-4 h-4" />
+                    <span>Drop AI &amp; Unmute to Close</span>
+                  </button>
+                ) : call.aiState === 'dialing' ? (
+                  <div className="w-full py-2.5 px-4 rounded-2xl bg-violet-500/20 border border-violet-400/30 text-violet-200 text-xs font-medium flex items-center justify-center gap-2">
+                    <Bot className="w-4 h-4 animate-pulse" />
+                    <span>Bringing in AI Receptionist (you&apos;re muted)…</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onInviteAi}
+                    className="w-full py-2.5 px-4 rounded-2xl bg-white/12 hover:bg-violet-600 active:scale-[0.99] border border-white/15 text-white text-xs font-semibold flex items-center justify-center gap-2 transition"
+                  >
+                    <Bot className="w-4 h-4 text-violet-300" />
+                    <span>Bring in AI Receptionist ({formatPhoneDisplay(demoAiNumber)})</span>
+                  </button>
+                )}
+
+                {call.aiState === 'connected' && (
+                  <div className="text-center text-[11px] text-violet-200/90">
+                    {call.muted
+                      ? 'Listening silently — dentist hears only AI'
+                      : 'Unmuted — all 3 can hear each other'}
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Zero-SMS backup sharing (Email tel: link / iPhone Share / vCard) */}
+            <div className="flex items-center justify-center gap-2">
+              <a
+                href={buildDemoEmailHref({
+                  demoNumber: demoAiNumber,
+                  demoName: demoAiName,
+                  recipientEmail: call.remoteEmail,
+                  recipientName: call.remoteName,
+                })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-medium text-slate-200 transition"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>Email Demo</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => void handleShareDemo()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-medium text-slate-200 transition"
+              >
+                {shareFeedback ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span>{shareFeedback === 'copied' ? 'Copied' : shareFeedback === 'shared' ? 'Shared' : 'Share'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadDemoVCard(demoAiNumber, demoAiName)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-medium text-slate-300 transition"
+                title="Download contact card (.vcf)"
+              >
+                <span>.vcf</span>
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Primary Action Buttons */}

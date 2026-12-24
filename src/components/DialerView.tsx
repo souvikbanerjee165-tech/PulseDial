@@ -9,8 +9,12 @@ import {
   AlertTriangle,
   Copy,
   Check,
+  Bot,
+  Mail,
+  Share2,
 } from 'lucide-react';
 import { playDtmfTone } from '../lib/audio';
+import { buildDemoEmailHref, shareDemoNumber } from '../lib/demoShare';
 import {
   cleanDialInput,
   findContactByNumber,
@@ -42,7 +46,12 @@ interface DialerViewProps {
   connectionStatus: ConnectionStatus;
   dtmfSounds: boolean;
   autoRecordCalls: boolean;
+  demoBridgeReady: boolean;
+  demoBridgeEnabled: boolean;
+  demoAiNumber: string;
+  demoAiName: string;
   onToggleAutoRecord: () => void;
+  onToggleDemoBridge: () => void;
   onCall: (number: string, name?: string) => void;
   onSimulateIncoming: () => void;
   onAddContact: (phone: string) => void;
@@ -57,7 +66,12 @@ export function DialerView({
   connectionStatus,
   dtmfSounds,
   autoRecordCalls,
+  demoBridgeReady,
+  demoBridgeEnabled,
+  demoAiNumber,
+  demoAiName,
   onToggleAutoRecord,
+  onToggleDemoBridge,
   onCall,
   onSimulateIncoming,
   onAddContact,
@@ -222,12 +236,12 @@ export function DialerView({
           </button>
         </div>
 
-        {/* Silent Auto-Record Toggle Pill */}
-        <div className="flex justify-center mb-2">
+        {/* Silent Auto-Record + Live AI Demo Bridge Toggles */}
+        <div className="flex flex-wrap items-center justify-center gap-2 mb-2">
           <button
             type="button"
             onClick={onToggleAutoRecord}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium border transition ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
               autoRecordCalls
                 ? 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-400'
                 : 'bg-[var(--bg-subtle)] border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -239,8 +253,24 @@ export function DialerView({
                 autoRecordCalls ? 'bg-rose-500' : 'bg-slate-400/70'
               }`}
             />
-            <span>{autoRecordCalls ? 'Auto-Record On' : 'Auto-Record Off'}</span>
+            <span>{autoRecordCalls ? 'Auto-Rec On' : 'Auto-Rec Off'}</span>
           </button>
+
+          {demoBridgeReady && (
+            <button
+              type="button"
+              onClick={onToggleDemoBridge}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
+                demoBridgeEnabled
+                  ? 'bg-violet-500/10 border-violet-500/25 text-violet-700 dark:text-violet-300'
+                  : 'bg-[var(--bg-subtle)] border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+              }`}
+              title="Enable 3-way AI Receptionist Demo Bridge (bring in 005, listen muted, drop AI & close)"
+            >
+              <Bot className="w-3 h-3" />
+              <span>{demoBridgeEnabled ? 'AI Demo Bridge' : 'Direct Call'}</span>
+            </button>
+          )}
         </div>
 
         {/* Display Area */}
@@ -458,6 +488,35 @@ export function DialerView({
                   </button>
                 </div>
               ))}
+          </div>
+        </div>
+
+        <div className="surface-card rounded-3xl p-5 shadow-sm">
+          <div className="flex items-center gap-2 mb-1.5">
+            <Bot className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              EnamelSoft AI Demo
+            </h3>
+          </div>
+          <p className="text-xs text-[var(--text-muted)] font-mono mb-3">
+            {formatPhoneDisplay(demoAiNumber)}
+          </p>
+          <div className="flex items-center gap-2">
+            <a
+              href={buildDemoEmailHref({ demoNumber: demoAiNumber, demoName: demoAiName })}
+              className="flex-1 py-2 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-xs font-medium text-[var(--text-primary)] flex items-center justify-center gap-1.5 transition"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>Email</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => void shareDemoNumber({ demoNumber: demoAiNumber, demoName: demoAiName })}
+              className="flex-1 py-2 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-xs font-medium text-[var(--text-primary)] flex items-center justify-center gap-1.5 transition"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Copy</span>
+            </button>
           </div>
         </div>
 

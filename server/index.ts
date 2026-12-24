@@ -19,6 +19,7 @@ import {
   saveCallRecording,
   streamRecordingAudio,
 } from './recordings.js';
+import { demoConferenceManager, isDemoBridgeConfigured } from './conference.js';
 import type { CallDirection, CallStatus, TelnyxStatus } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -78,6 +79,15 @@ async function bootstrap() {
       const eventType = event?.event_type;
       const payload = event?.payload;
 
+      // Route 3-way AI Demo Bridge events first
+      if (typeof eventType === 'string' && payload) {
+        const handled = await demoConferenceManager.handleWebhookEvent(eventType, payload);
+        if (handled) {
+          res.status(200).json({ received: true, bridge: true });
+          return;
+        }
+      }
+
       if (eventType === 'call.hangup' && payload) {
         const direction: CallDirection = payload.direction === 'incoming' ? 'inbound' : 'outbound';
         const remoteNumber = direction === 'inbound' ? payload.from || 'Unknown' : payload.to || 'Unknown';
@@ -120,6 +130,9 @@ async function bootstrap() {
       hasCredentialId: Boolean(config.telnyxCredentialId),
       hasConnectionId: Boolean(config.telnyxConnectionId),
       hasSipCredentials: Boolean(config.telnyxSipUsername && config.telnyxSipPassword),
+      demoBridgeReady: isDemoBridgeConfigured(),
+      demoAiNumber: config.demoAiNumber,
+      demoAiName: config.demoAiName,
       callerId: config.telnyxCallerId,
       callerName: config.telnyxCallerName,
       defaultCountryCode: config.defaultCountryCode,
@@ -146,6 +159,76 @@ async function bootstrap() {
   api.get('/telnyx/verify', async (_req, res) => {
     const result = await verifyTelnyxConnection();
     res.json(result);
+  });
+
+  // 3-Way Live AI Demo Bridge endpoints
+  api.post('/demo-call/start', async (req, res) => {
+    try {
+      const toNumber = typeof req.body?.toNumber === 'string' ? req.body.toNumber.trim() : '';
+      if (!toNumber) {
+        res.status(400).json({ error: 'toNumber is required.' });
+        return;
+      }
+      const session = await demoConferenceManager.startSession({
+        toNumber,
+        callerId: typeof req.body?.callerId === 'string' ? req.body.callerId : undefined,
+        demoNumber: typeof req.body?.demoNumber === 'string' ? req.body.demoNumber : undefined,
+        demoName: typeof req.body?.demoName === 'string' ? req.body.demoName : undefined,
+      });
+      res.status(201).json({ session });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to start AI Demo Bridge call.',
+      });
+    }
+  });
+
+  api.get('/demo-call/:sessionId', (req, res) => {
+    const session = demoConferenceManager.getSession(req.params.sessionId);
+    if (!session) {
+      res.status(404).json({ error: 'Demo bridge session not found.' });
+      return;
+    }
+    res.json({ session });
+  });
+
+  api.post('/demo-call/:sessionId/invite-ai', async (req, res) => {
+    try {
+      const session = await demoConferenceManager.inviteAi(req.params.sessionId);
+      res.json({ session });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to bring AI receptionist into the call.',
+      });
+    }
+  });
+
+  api.post('/demo-call/:sessionId/drop-ai', async (req, res) => {
+    try {
+      const session = await demoConferenceManager.dropAiAndUnmute(req.params.sessionId);
+      res.json({ session });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to drop AI receptionist.',
+      });
+    }
+  });
+
+  api.post('/demo-call/:sessionId/mute-agent', async (req, res) => {
+    try {
+      const muted = Boolean(req.body?.muted);
+      const session = await demoConferenceManager.setAgentMuted(req.params.sessionId, muted);
+      res.json({ session });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to update mute state.',
+      });
+    }
+  });
+
+  api.post('/demo-call/:sessionId/end', async (req, res) => {
+    const session = await demoConferenceManager.endSession(req.params.sessionId);
+    res.json({ ok: true, session });
   });
 
   // Contacts CRUD

@@ -1,4 +1,4 @@
-import type { CallRecord, Contact, ServerStatus, VerifyResponse } from '../types';
+import type { CallRecord, Contact, DemoBridgeSession, ServerStatus, VerifyResponse } from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -130,4 +130,50 @@ export const api = {
 
   recordingAudioUrl: (callId: string) => `/api/recordings/${encodeURIComponent(callId)}/audio`,
   recordingDownloadUrl: (callId: string) => `/api/recordings/${encodeURIComponent(callId)}/download`,
+
+  startDemoBridgeCall: async (payload: {
+    toNumber: string;
+    callerId?: string;
+    demoNumber?: string;
+    demoName?: string;
+  }) =>
+    (
+      await request<{ session: DemoBridgeSession }>('/api/demo-call/start', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    ).session,
+
+  getDemoBridgeSession: async (sessionId: string) =>
+    (await request<{ session: DemoBridgeSession }>(`/api/demo-call/${encodeURIComponent(sessionId)}`)).session,
+
+  inviteDemoAi: async (sessionId: string) =>
+    (
+      await request<{ session: DemoBridgeSession }>(
+        `/api/demo-call/${encodeURIComponent(sessionId)}/invite-ai`,
+        { method: 'POST', body: '{}' }
+      )
+    ).session,
+
+  dropDemoAi: async (sessionId: string) =>
+    (
+      await request<{ session: DemoBridgeSession }>(
+        `/api/demo-call/${encodeURIComponent(sessionId)}/drop-ai`,
+        { method: 'POST', body: '{}' }
+      )
+    ).session,
+
+  setDemoBridgeMute: async (sessionId: string, muted: boolean) =>
+    (
+      await request<{ session: DemoBridgeSession }>(
+        `/api/demo-call/${encodeURIComponent(sessionId)}/mute-agent`,
+        { method: 'POST', body: JSON.stringify({ muted }) }
+      )
+    ).session,
+
+  endDemoBridgeSession: (sessionId: string) =>
+    request<{ ok: boolean }>(`/api/demo-call/${encodeURIComponent(sessionId)}/end`, {
+      method: 'POST',
+      body: '{}',
+    }),
 };

@@ -15,8 +15,10 @@ import {
   Download,
   FolderOpen,
   List,
+  Mail,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { buildDemoEmailHref } from '../lib/demoShare';
 import { formatBytes } from '../lib/recorder';
 import {
   findContactByNumber,
@@ -29,6 +31,8 @@ import { DISPOSITION_OPTIONS, type CallRecord, type Contact } from '../types';
 interface RecentsViewProps {
   calls: CallRecord[];
   contacts: Contact[];
+  demoAiNumber: string;
+  demoAiName: string;
   onCall: (number: string, name?: string) => void;
   onSaveAsContact: (phone: string, name?: string) => void;
   onUpdateCall: (id: string, patch: { disposition?: string; notes?: string }) => Promise<void>;
@@ -40,6 +44,8 @@ interface RecentsViewProps {
 export function RecentsView({
   calls,
   contacts,
+  demoAiNumber,
+  demoAiName,
   onCall,
   onSaveAsContact,
   onUpdateCall,
@@ -524,20 +530,34 @@ export function RecentsView({
                         Delete entry
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveMeta(call.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:opacity-95 transition"
-                      >
-                        {savedId === call.id ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" />
-                            Saved
-                          </>
-                        ) : (
-                          <span>Save notes</span>
-                        )}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={buildDemoEmailHref({
+                            demoNumber: demoAiNumber,
+                            demoName: demoAiName,
+                            recipientEmail: matched?.email,
+                            recipientName: matched?.name || call.remoteName,
+                          })}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-blue-600 transition"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>Email Demo</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveMeta(call.id)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:opacity-95 transition"
+                        >
+                          {savedId === call.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              Saved
+                            </>
+                          ) : (
+                            <span>Save notes</span>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

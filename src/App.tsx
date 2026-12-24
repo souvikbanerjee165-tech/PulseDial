@@ -39,6 +39,9 @@ const DEFAULT_SETTINGS: LocalClientSettings = {
   speakerDeviceId: '',
   autoRecordCalls: true,
   recordingQuality: 'balanced',
+  demoBridgeEnabled: true,
+  demoAiNumber: '+13343780005',
+  demoAiName: 'EnamelSoft AI Receptionist',
   theme: 'light',
 };
 
@@ -373,7 +376,12 @@ export default function App() {
             connectionStatus={softphone.connectionStatus}
             dtmfSounds={settings.dtmfSounds}
             autoRecordCalls={settings.autoRecordCalls}
+            demoBridgeReady={Boolean(serverStatus?.demoBridgeReady)}
+            demoBridgeEnabled={settings.demoBridgeEnabled}
+            demoAiNumber={settings.demoAiNumber || serverStatus?.demoAiNumber || '+13343780005'}
+            demoAiName={settings.demoAiName || serverStatus?.demoAiName || 'EnamelSoft AI Receptionist'}
             onToggleAutoRecord={() => updateSettings({ autoRecordCalls: !settings.autoRecordCalls })}
+            onToggleDemoBridge={() => updateSettings({ demoBridgeEnabled: !settings.demoBridgeEnabled })}
             onCall={(num, name) => void softphone.placeCall(num, name)}
             onSimulateIncoming={() => softphone.simulateIncomingCall()}
             onAddContact={(phone) => openNewContact({ phone })}
@@ -385,6 +393,8 @@ export default function App() {
           <RecentsView
             calls={calls}
             contacts={contacts}
+            demoAiNumber={settings.demoAiNumber || serverStatus?.demoAiNumber || '+13343780005'}
+            demoAiName={settings.demoAiName || serverStatus?.demoAiName || 'EnamelSoft AI Receptionist'}
             onCall={(num, name) => void softphone.placeCall(num, name)}
             onSaveAsContact={(phone, name) => openNewContact({ phone, name })}
             onUpdateCall={handleUpdateCall}
@@ -460,11 +470,15 @@ export default function App() {
       {softphone.activeCall && (
         <CallOverlay
           call={softphone.activeCall}
+          demoAiNumber={settings.demoAiNumber || serverStatus?.demoAiNumber || '+13343780005'}
+          demoAiName={settings.demoAiName || serverStatus?.demoAiName || 'EnamelSoft AI Receptionist'}
           onAnswer={softphone.answerCall}
           onHangup={softphone.hangupCall}
           onToggleMute={softphone.toggleMute}
           onToggleHold={() => void softphone.toggleHold()}
           onToggleRecording={() => void softphone.toggleRecording()}
+          onInviteAi={() => void softphone.inviteAiDemo()}
+          onDropAi={() => void softphone.dropAiDemo()}
           onSendDtmf={softphone.sendDtmf}
         />
       )}

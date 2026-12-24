@@ -80,6 +80,11 @@ export function useSoftphone({
   const trackAttachTimerRef = useRef<number | null>(null);
   const savedRecordingResultRef = useRef<RecordedAudioResult | null>(null);
 
+  // 3-way AI Demo Bridge state
+  const bridgeSessionIdRef = useRef<string | null>(null);
+  const bridgePollRef = useRef<number | null>(null);
+  const expectingBridgeAgentRef = useRef<boolean>(false);
+
   useEffect(() => {
     activeCallRef.current = activeCall;
   }, [activeCall]);
@@ -103,6 +108,13 @@ export function useSoftphone({
     if (trackAttachTimerRef.current !== null) {
       window.clearInterval(trackAttachTimerRef.current);
       trackAttachTimerRef.current = null;
+    }
+  }, []);
+
+  const stopBridgePolling = useCallback(() => {
+    if (bridgePollRef.current !== null) {
+      window.clearInterval(bridgePollRef.current);
+      bridgePollRef.current = null;
     }
   }, []);
 
@@ -218,6 +230,13 @@ export function useSoftphone({
     ) => {
       stopRingtone();
       clearDemoTimers();
+      stopBridgePolling();
+      expectingBridgeAgentRef.current = false;
+      const activeBridgeId = state.bridgeSessionId || bridgeSessionIdRef.current;
+      bridgeSessionIdRef.current = null;
+      if (activeBridgeId && !state.isDemo) {
+        void api.endDemoBridgeSession(activeBridgeId).catch(() => {});
+      }
 
       // Stop and flush recording right away before tearing down the call UI
       const stoppedRecording = await stopSilentRecording();
@@ -424,6 +443,18 @@ export function useSoftphone({
 
         if (state === 'ringing' && isInbound) {
           currentCallRef.current = call;
+
+          // Auto-answer silently when this incoming leg is our own 3-Way Demo Bridge browser connection
+          if (expectingBridgeAgentRef.current && bridgeSessionIdRef.current) {
+            expectingBridgeAgentRef.current = false;
+            try {
+              call.answer();
+            } catch (err) {
+              console.error('Failed to auto-answer bridge agent leg:', err);
+            }
+            return;
+          }
+
           loggedCallRef.current = false;
           savedRecordingResultRef.current = null;
           const remoteNumber = call.options?.remoteCallerNumber || 'Unknown';
@@ -434,6 +465,7 @@ export function useSoftphone({
             direction: 'inbound',
             remoteNumber,
             remoteName: matched?.name || call.options?.remoteCallerName,
+            remoteEmail: matched?.email,
             callerId: call.options?.destinationNumber || resolvedCallerId,
             startedAt: Date.now(),
             durationSec: 0,
@@ -441,6 +473,7 @@ export function useSoftphone({
             held: false,
             isRecording: false,
             isDemo: false,
+            aiState: 'idle',
             dtmfHistory: '',
             callId: call.id,
           });
@@ -464,6 +497,13 @@ export function useSoftphone({
         if (state === 'active') {
           currentCallRef.current = call;
           stopRingtone();
+          // For 3-way Demo Bridge calls, wait until the dentist answers to flip timer to active
+          if (bridgeSessionIdRef.current) {
+            if (recorderRef.current?.isActive) {
+              recorderRef.current.attachTracks(getActiveStreams());
+            }
+            return;
+          }
           const wasAlreadyConnected = Boolean(activeCallRef.current?.connectedAt);
           setActiveCall((prev) =>
             prev
@@ -553,6 +593,7 @@ export function useSoftphone({
 
       const matched = findContactByNumber(contactsRef.current, normalized);
       const remoteName = displayNameOverride || matched?.name;
+      const remoteEmail = matched?.email;
       const callerId =
         settingsRef.current.callerIdOverride || activeCallerId || serverStatus?.callerId || '+15550100199';
 
@@ -567,6 +608,7 @@ export function useSoftphone({
           direction: 'outbound',
           remoteNumber: normalized,
           remoteName,
+          remoteEmail,
           callerId,
           startedAt: startTs,
           durationSec: 0,
@@ -574,6 +616,7 @@ export function useSoftphone({
           held: false,
           isRecording: false,
           isDemo: true,
+          aiState: 'idle',
           dtmfHistory: '',
           callId: `demo-${startTs}`,
         });
@@ -607,6 +650,7 @@ export function useSoftphone({
           direction: 'outbound',
           remoteNumber: normalized,
           remoteName,
+          remoteEmail,
           callerId,
           startedAt: Date.now(),
           durationSec: 0,
@@ -621,12 +665,114 @@ export function useSoftphone({
         return;
       }
 
+      // 3-Way Live AI Demo Bridge mode (uses Telnyx Call Control Conference so you can bring in 005, listen muted, then drop AI & close!)
+      if (settingsRef.current.demoBridgeEnabled && serverStatus?.demoBridgeReady) {
+        const startTs = Date.now();
+        expectingBridgeAgentRef.current = true;
+        setActiveCall({
+          phase: 'dialing',
+          direction: 'outbound',
+          remoteNumber: normalized,
+          remoteName,
+          remoteEmail,
+          callerId,
+          startedAt: startTs,
+          durationSec: 0,
+          muted: false,
+          held: false,
+          isRecording: false,
+          isDemo: false,
+          aiState: 'idle',
+          dtmfHistory: '',
+        });
+
+        try {
+          const session = await api.startDemoBridgeCall({
+            toNumber: normalized,
+            callerId,
+            demoNumber: settingsRef.current.demoAiNumber || serverStatus?.demoAiNumber,
+            demoName: settingsRef.current.demoAiName || serverStatus?.demoAiName,
+          });
+          bridgeSessionIdRef.current = session.id;
+          setActiveCall((prev) =>
+            prev ? { ...prev, bridgeSessionId: session.id, aiState: session.aiState } : prev
+          );
+
+          stopBridgePolling();
+          bridgePollRef.current = window.setInterval(async () => {
+            const sid = bridgeSessionIdRef.current;
+            if (!sid) {
+              stopBridgePolling();
+              return;
+            }
+            try {
+              const s = await api.getDemoBridgeSession(sid);
+              if (s.status === 'dialing_dentist') {
+                setActiveCall((prev) =>
+                  prev && prev.phase === 'dialing' ? { ...prev, phase: 'ringing_out' } : prev
+                );
+              } else if (s.status === 'live') {
+                const alreadyLive = Boolean(activeCallRef.current?.connectedAt);
+                setActiveCall((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        phase: 'active',
+                        connectedAt: prev.connectedAt || Date.now(),
+                        aiState: s.aiState,
+                        muted: s.agentMuted,
+                      }
+                    : prev
+                );
+                if (!alreadyLive && settingsRef.current.autoRecordCalls) {
+                  void startSilentRecording(false);
+                }
+              } else if (s.status === 'ended' || s.status === 'error') {
+                stopBridgePolling();
+                const curr = activeCallRef.current;
+                if (curr && curr.phase !== 'ended') {
+                  void finalizeAndLogCall(
+                    { ...curr, errorMessage: s.error },
+                    s.status === 'error' ? 'failed' : undefined
+                  );
+                }
+              }
+            } catch {
+              // Ignore transient network hiccup during poll
+            }
+          }, 1200);
+          return;
+        } catch (err) {
+          expectingBridgeAgentRef.current = false;
+          bridgeSessionIdRef.current = null;
+          setActiveCall({
+            phase: 'ended',
+            direction: 'outbound',
+            remoteNumber: normalized,
+            remoteName,
+            remoteEmail,
+            callerId,
+            startedAt: startTs,
+            durationSec: 0,
+            muted: false,
+            held: false,
+            isRecording: false,
+            isDemo: false,
+            dtmfHistory: '',
+            errorMessage: err instanceof Error ? err.message : 'Failed to start Demo Bridge call.',
+          });
+          window.setTimeout(() => setActiveCall(null), 3200);
+          return;
+        }
+      }
+
       const startTs = Date.now();
       setActiveCall({
         phase: 'dialing',
         direction: 'outbound',
         remoteNumber: normalized,
         remoteName,
+        remoteEmail,
         callerId,
         startedAt: startTs,
         durationSec: 0,
@@ -753,6 +899,9 @@ export function useSoftphone({
     const curr = activeCallRef.current;
     if (!curr) return;
     const nextMuted = !curr.muted;
+    if (curr.bridgeSessionId && !curr.isDemo) {
+      void api.setDemoBridgeMute(curr.bridgeSessionId, nextMuted).catch(() => {});
+    }
     if (!curr.isDemo && currentCallRef.current) {
       if (currentCallRef.current.toggleAudioMute) {
         currentCallRef.current.toggleAudioMute();
@@ -763,6 +912,52 @@ export function useSoftphone({
       }
     }
     setActiveCall((prev) => (prev ? { ...prev, muted: nextMuted } : prev));
+  }, []);
+
+  const inviteAiDemo = useCallback(async () => {
+    const curr = activeCallRef.current;
+    if (!curr || curr.phase !== 'active') return;
+    if (curr.isDemo) {
+      setActiveCall((prev) => (prev ? { ...prev, aiState: 'dialing', muted: true } : prev));
+      const t = window.setTimeout(() => {
+        setActiveCall((prev) => (prev ? { ...prev, aiState: 'connected', muted: true } : prev));
+      }, 1500);
+      demoTimersRef.current.push(t);
+      return;
+    }
+    if (!curr.bridgeSessionId) return;
+    setActiveCall((prev) => (prev ? { ...prev, aiState: 'dialing', muted: true } : prev));
+    try {
+      const s = await api.inviteDemoAi(curr.bridgeSessionId);
+      setActiveCall((prev) => (prev ? { ...prev, aiState: s.aiState, muted: s.agentMuted } : prev));
+    } catch (err) {
+      setActiveCall((prev) =>
+        prev
+          ? {
+              ...prev,
+              aiState: 'idle',
+              muted: false,
+              errorMessage: err instanceof Error ? err.message : 'Could not join AI receptionist.',
+            }
+          : prev
+      );
+    }
+  }, []);
+
+  const dropAiDemo = useCallback(async () => {
+    const curr = activeCallRef.current;
+    if (!curr) return;
+    if (curr.isDemo) {
+      setActiveCall((prev) => (prev ? { ...prev, aiState: 'dropped', muted: false } : prev));
+      return;
+    }
+    if (!curr.bridgeSessionId) return;
+    try {
+      const s = await api.dropDemoAi(curr.bridgeSessionId);
+      setActiveCall((prev) => (prev ? { ...prev, aiState: s.aiState, muted: s.agentMuted } : prev));
+    } catch {
+      setActiveCall((prev) => (prev ? { ...prev, aiState: 'dropped', muted: false } : prev));
+    }
   }, []);
 
   const toggleHold = useCallback(async () => {
@@ -833,6 +1028,8 @@ export function useSoftphone({
     toggleMute,
     toggleHold,
     toggleRecording,
+    inviteAiDemo,
+    dropAiDemo,
     sendDtmf,
     setSpeakerOutput,
     refreshAudioDevices,

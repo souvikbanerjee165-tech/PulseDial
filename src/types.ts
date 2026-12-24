@@ -75,6 +75,9 @@ export interface ServerStatus {
   hasCredentialId: boolean;
   hasConnectionId: boolean;
   hasSipCredentials: boolean;
+  demoBridgeReady?: boolean;
+  demoAiNumber?: string;
+  demoAiName?: string;
   callerId: string;
   callerName: string;
   defaultCountryCode: string;
@@ -103,7 +106,28 @@ export interface LocalClientSettings {
   speakerDeviceId: string;
   autoRecordCalls: boolean;
   recordingQuality: RecordingQuality;
+  demoBridgeEnabled: boolean;
+  demoAiNumber: string;
+  demoAiName: string;
   theme: 'light' | 'dark';
+}
+
+export type DemoBridgeAiState = 'idle' | 'dialing' | 'connected' | 'dropped';
+
+export interface DemoBridgeSession {
+  id: string;
+  conferenceId?: string;
+  conferenceName: string;
+  status: 'dialing_agent' | 'dialing_dentist' | 'live' | 'ended' | 'error';
+  aiState: DemoBridgeAiState;
+  dentistNumber: string;
+  callerId: string;
+  demoNumber: string;
+  demoName: string;
+  agentMuted: boolean;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ActiveCallState {
@@ -111,6 +135,7 @@ export interface ActiveCallState {
   direction: CallDirection;
   remoteNumber: string;
   remoteName?: string;
+  remoteEmail?: string;
   callerId?: string;
   startedAt: number;
   connectedAt?: number;
@@ -120,6 +145,8 @@ export interface ActiveCallState {
   isRecording: boolean;
   recordingFormatLabel?: string;
   isDemo: boolean;
+  bridgeSessionId?: string;
+  aiState?: DemoBridgeAiState;
   dtmfHistory: string;
   callId?: string;
   errorMessage?: string;

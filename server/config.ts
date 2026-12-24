@@ -11,6 +11,10 @@ export interface AppConfig {
   telnyxApiKey: string;
   telnyxCredentialId: string;
   telnyxConnectionId: string;
+  telnyxCallControlAppId: string;
+  telnyxWebRtcSipUri: string;
+  demoAiNumber: string;
+  demoAiName: string;
   telnyxCallerId: string;
   telnyxCallerName: string;
   telnyxSipUsername: string;
@@ -39,6 +43,10 @@ export const config: AppConfig = {
   telnyxApiKey: (process.env.TELNYX_API_KEY || '').trim(),
   telnyxCredentialId: (process.env.TELNYX_CREDENTIAL_ID || '').trim(),
   telnyxConnectionId: (process.env.TELNYX_CONNECTION_ID || '').trim(),
+  telnyxCallControlAppId: (process.env.TELNYX_CALL_CONTROL_APP_ID || '').trim(),
+  telnyxWebRtcSipUri: (process.env.TELNYX_WEBRTC_SIP_URI || '').trim(),
+  demoAiNumber: (process.env.DEMO_AI_NUMBER || '+13343780005').trim(),
+  demoAiName: (process.env.DEMO_AI_NAME || 'EnamelSoft AI Receptionist').trim(),
   telnyxCallerId: (process.env.TELNYX_CALLER_ID || '').trim(),
   telnyxCallerName: (process.env.TELNYX_CALLER_NAME || 'PulseDial').trim(),
   telnyxSipUsername: (process.env.TELNYX_SIP_USERNAME || '').trim(),

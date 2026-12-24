@@ -16,6 +16,7 @@ import {
   KeyRound,
   Disc,
   FolderOpen,
+  Bot,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { selectRecorderFormat } from '../lib/recorder';
@@ -214,6 +215,63 @@ export function SettingsView({
             )}
           </div>
         )}
+      </div>
+
+      {/* 3-Way Live AI Receptionist Demo Bridge Settings */}
+      <div className="surface-card rounded-3xl p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+              <Bot className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+              <span>Live AI Receptionist Demo Bridge</span>
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              When enabled, outbound calls use a silent 3-way conference so you can bring in your AI demo line, listen muted, then drop AI &amp; close.
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.demoBridgeEnabled}
+            onChange={(e) => onUpdateSettings({ demoBridgeEnabled: e.target.checked })}
+            className="w-4 h-4 accent-violet-600 mt-0.5 shrink-0"
+            aria-label="Enable AI Demo Bridge"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <label className="block">
+            <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+              AI Demo Phone Number
+            </span>
+            <input
+              value={settings.demoAiNumber}
+              onChange={(e) => onUpdateSettings({ demoAiNumber: e.target.value })}
+              placeholder={serverStatus?.demoAiNumber || '+13343780005'}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+            />
+          </label>
+
+          <label className="block">
+            <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+              AI Demo Label
+            </span>
+            <input
+              value={settings.demoAiName}
+              onChange={(e) => onUpdateSettings({ demoAiName: e.target.value })}
+              placeholder={serverStatus?.demoAiName || 'EnamelSoft AI Receptionist'}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+            />
+          </label>
+        </div>
+
+        <div className="text-[11px] text-[var(--text-muted)]">
+          Server status:{' '}
+          <span className={serverStatus?.demoBridgeReady ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600 font-medium'}>
+            {serverStatus?.demoBridgeReady
+              ? 'Call Control Demo Bridge Ready'
+              : 'Not configured on server'}
+          </span>
+        </div>
       </div>
 
       {/* Silent Call Recording Settings */}
