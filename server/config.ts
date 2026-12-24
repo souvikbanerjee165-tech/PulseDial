@@ -50,7 +50,7 @@ export const config: AppConfig = {
   demoAiNumber: (process.env.DEMO_AI_NUMBER || '+13343780005').trim(),
   demoAiName: (process.env.DEMO_AI_NAME || 'EnamelSoft AI Receptionist').trim(),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
-  geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
+  geminiModel: (process.env.GEMINI_MODEL || 'gemini-flash-latest').trim(),
   telnyxCallerId: (process.env.TELNYX_CALLER_ID || '').trim(),
   telnyxCallerName: (process.env.TELNYX_CALLER_NAME || 'PulseDial').trim(),
   telnyxSipUsername: (process.env.TELNYX_SIP_USERNAME || '').trim(),

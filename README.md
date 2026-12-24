@@ -104,7 +104,7 @@ npm.cmd run dev
 | `DEMO_AI_NAME` | Demo label (`EnamelSoft AI Receptionist`) | Demo Bridge & Share |
 | `DEFAULT_COUNTRY_CODE` | Prefix for 10-digit local numbers (`+1`) | Dialing |
 | `GEMINI_API_KEY` | Google AI Studio / Gemini API key (server-side only) | AI Queue, Scripts, Reviews |
-| `GEMINI_MODEL` | Model name (default `gemini-2.5-flash`) | Gemini AI |
+| `GEMINI_MODEL` | Model name (default `gemini-flash-latest`) | Gemini AI |
 | `STORAGE_MODE` | `file` (local JSON) or `firestore` (Cloud Run) | Persistence |
 | `DATA_FILE` | Path to JSON store (default `./data/store.json`) | File storage |
 | `RECORDINGS_DIR` | Root folder for audio files (default `./data/recordings`) | Recordings |
