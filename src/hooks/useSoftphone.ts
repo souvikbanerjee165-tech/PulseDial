@@ -580,7 +580,7 @@ export function useSoftphone({
   }, [serverStatus?.mode, settings.forceDemoMode]);
 
   const placeCall = useCallback(
-    async (rawNumber: string, displayNameOverride?: string) => {
+    async (rawNumber: string, displayNameOverride?: string, callerIdOverrideForCall?: string) => {
       const normalized = normalizeE164(
         rawNumber,
         settingsRef.current.defaultCountryCode || serverStatus?.defaultCountryCode || '+1'
@@ -595,7 +595,11 @@ export function useSoftphone({
       const remoteName = displayNameOverride || matched?.name;
       const remoteEmail = matched?.email;
       const callerId =
-        settingsRef.current.callerIdOverride || activeCallerId || serverStatus?.callerId || '+15550100199';
+        callerIdOverrideForCall ||
+        settingsRef.current.callerIdOverride ||
+        activeCallerId ||
+        serverStatus?.callerId ||
+        '+15550100199';
 
       loggedCallRef.current = false;
       savedRecordingResultRef.current = null;

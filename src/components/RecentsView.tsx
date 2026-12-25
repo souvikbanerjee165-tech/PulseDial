@@ -545,6 +545,14 @@ export function RecentsView({
                           </span>
                         </>
                       )}
+                      {call.callerId && (
+                        <>
+                          <span className="hidden md:inline">·</span>
+                          <span className="hidden md:inline font-mono text-[11px] opacity-80">
+                            via {formatPhoneDisplay(call.callerId)}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </button>
 

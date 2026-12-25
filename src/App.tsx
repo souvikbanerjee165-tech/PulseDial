@@ -10,7 +10,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api, ApiError } from './lib/api';
-import { findContactByNumber } from './lib/phone';
+import { findContactByNumber, phoneMatchKey } from './lib/phone';
+import { CallerIdMismatchModal } from './components/CallerIdMismatchModal';
 import { useSoftphone } from './hooks/useSoftphone';
 import { AuthGate } from './components/AuthGate';
 import { DialerView } from './components/DialerView';
@@ -68,9 +69,18 @@ export default function App() {
   const [authenticated, setAuthenticated] = useState(false);
 
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
+  const [availableNumbers, setAvailableNumbers] = useState<Array<{ phoneNumber: string; connectionName?: string }>>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [calls, setCalls] = useState<CallRecord[]>([]);
   const [settings, setSettings] = useState<LocalClientSettings>(loadSettings);
+
+  const [pendingMismatchCall, setPendingMismatchCall] = useState<{
+    targetNumber: string;
+    targetName?: string;
+    previousCallerId: string;
+    previousCalledAt?: string;
+    currentCallerId: string;
+  } | null>(null);
 
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [editingContact, setEditingContact] = useState<Partial<Contact> | null>(null);
@@ -108,6 +118,13 @@ export default function App() {
       setServerStatus(status);
       setContacts(contactList);
       setCalls(callList);
+      // Load all owned Telnyx numbers for the instant Keypad Caller ID dropdown
+      api
+        .telnyxVerify()
+        .then((res) => {
+          if (res.numbers?.length > 0) setAvailableNumbers(res.numbers);
+        })
+        .catch(() => {});
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthenticated(false);
@@ -268,6 +285,36 @@ export default function App() {
     setAuthenticated(false);
   };
 
+  const activeCallerIdDisplay =
+    settings.callerIdOverride || softphone.activeCallerId || serverStatus?.callerId || '';
+
+  const requestCall = useCallback(
+    (num: string, name?: string) => {
+      const targetKey = phoneMatchKey(num);
+      const currentCidKey = phoneMatchKey(activeCallerIdDisplay);
+      if (targetKey && currentCidKey) {
+        const lastOutbound = calls.find(
+          (c) =>
+            c.direction === 'outbound' &&
+            Boolean(c.callerId) &&
+            phoneMatchKey(c.remoteNumber) === targetKey
+        );
+        if (lastOutbound?.callerId && phoneMatchKey(lastOutbound.callerId) !== currentCidKey) {
+          setPendingMismatchCall({
+            targetNumber: num,
+            targetName: name || lastOutbound.remoteName,
+            previousCallerId: lastOutbound.callerId,
+            previousCalledAt: lastOutbound.startedAt,
+            currentCallerId: activeCallerIdDisplay,
+          });
+          return;
+        }
+      }
+      void softphone.placeCall(num, name);
+    },
+    [activeCallerIdDisplay, calls, softphone]
+  );
+
   const openNewContact = (prefill?: Partial<Contact>) => {
     setEditingContact(prefill || null);
     setContactModalOpen(true);
@@ -425,7 +472,8 @@ export default function App() {
             dialNumber={dialNumber}
             setDialNumber={setDialNumber}
             contacts={contacts}
-            callerId={settings.callerIdOverride || softphone.activeCallerId || serverStatus?.callerId || ''}
+            callerId={activeCallerIdDisplay}
+            availableNumbers={availableNumbers}
             connectionStatus={softphone.connectionStatus}
             dtmfSounds={settings.dtmfSounds}
             autoRecordCalls={settings.autoRecordCalls}
@@ -433,9 +481,10 @@ export default function App() {
             demoBridgeEnabled={settings.demoBridgeEnabled}
             demoAiNumber={settings.demoAiNumber || serverStatus?.demoAiNumber || '+13343780005'}
             demoAiName={settings.demoAiName || serverStatus?.demoAiName || 'EnamelSoft AI Receptionist'}
+            onSelectCallerId={(phone) => updateSettings({ callerIdOverride: phone })}
             onToggleAutoRecord={() => updateSettings({ autoRecordCalls: !settings.autoRecordCalls })}
             onToggleDemoBridge={() => updateSettings({ demoBridgeEnabled: !settings.demoBridgeEnabled })}
-            onCall={(num, name) => void softphone.placeCall(num, name)}
+            onCall={requestCall}
             onSimulateIncoming={() => softphone.simulateIncomingCall()}
             onAddContact={(phone) => openNewContact({ phone })}
             onOpenSettings={() => setTab('settings')}
@@ -448,7 +497,7 @@ export default function App() {
             geminiConfigured={Boolean(serverStatus?.geminiConfigured)}
             onContactsImported={handleQueueImported}
             onUpdateContact={handlePatchContact}
-            onCall={(num, name) => void softphone.placeCall(num, name)}
+            onCall={requestCall}
             onOpenTeleprompter={(c) => openTeleprompterFor({ contact: c })}
           />
         )}
@@ -459,7 +508,7 @@ export default function App() {
             contacts={contacts}
             demoAiNumber={settings.demoAiNumber || serverStatus?.demoAiNumber || '+13343780005'}
             demoAiName={settings.demoAiName || serverStatus?.demoAiName || 'EnamelSoft AI Receptionist'}
-            onCall={(num, name) => void softphone.placeCall(num, name)}
+            onCall={requestCall}
             onSaveAsContact={(phone, name) => openNewContact({ phone, name })}
             onUpdateCall={handleUpdateCall}
             onDeleteCall={handleDeleteCall}
@@ -472,7 +521,7 @@ export default function App() {
         {tab === 'contacts' && (
           <ContactsView
             contacts={contacts}
-            onCall={(num, name) => void softphone.placeCall(num, name)}
+            onCall={requestCall}
             onAdd={() => openNewContact()}
             onEdit={(c) => openNewContact(c)}
             onToggleFavorite={handleToggleFavorite}
@@ -562,6 +611,30 @@ export default function App() {
         name={teleprompterTarget.name}
         onClose={() => setTeleprompterOpen(false)}
         onScriptSaved={handleScriptSaved}
+      />
+
+      {/* Caller ID Mismatch Reminder Modal */}
+      <CallerIdMismatchModal
+        open={Boolean(pendingMismatchCall)}
+        targetNumber={pendingMismatchCall?.targetNumber || ''}
+        targetName={pendingMismatchCall?.targetName}
+        previousCallerId={pendingMismatchCall?.previousCallerId || ''}
+        previousCalledAt={pendingMismatchCall?.previousCalledAt}
+        currentCallerId={pendingMismatchCall?.currentCallerId || ''}
+        onUsePrevious={() => {
+          const req = pendingMismatchCall;
+          setPendingMismatchCall(null);
+          if (!req) return;
+          updateSettings({ callerIdOverride: req.previousCallerId });
+          void softphone.placeCall(req.targetNumber, req.targetName, req.previousCallerId);
+        }}
+        onContinueCurrent={() => {
+          const req = pendingMismatchCall;
+          setPendingMismatchCall(null);
+          if (!req) return;
+          void softphone.placeCall(req.targetNumber, req.targetName);
+        }}
+        onCancel={() => setPendingMismatchCall(null)}
       />
     </div>
   );

@@ -43,13 +43,15 @@ interface DialerViewProps {
   setDialNumber: (val: string) => void;
   contacts: Contact[];
   callerId: string;
+  availableNumbers: Array<{ phoneNumber: string; connectionName?: string }>;
+  demoAiNumber: string;
   connectionStatus: ConnectionStatus;
   dtmfSounds: boolean;
   autoRecordCalls: boolean;
   demoBridgeReady: boolean;
   demoBridgeEnabled: boolean;
-  demoAiNumber: string;
   demoAiName: string;
+  onSelectCallerId: (phone: string) => void;
   onToggleAutoRecord: () => void;
   onToggleDemoBridge: () => void;
   onCall: (number: string, name?: string) => void;
@@ -63,13 +65,15 @@ export function DialerView({
   setDialNumber,
   contacts,
   callerId,
+  availableNumbers,
+  demoAiNumber,
   connectionStatus,
   dtmfSounds,
   autoRecordCalls,
   demoBridgeReady,
   demoBridgeEnabled,
-  demoAiNumber,
   demoAiName,
+  onSelectCallerId,
   onToggleAutoRecord,
   onToggleDemoBridge,
   onCall,
@@ -218,22 +222,46 @@ export function DialerView({
     <div className="h-full flex flex-col lg:flex-row lg:items-start lg:justify-center gap-6 px-4 pt-3 pb-6 sm:px-6 lg:py-8 max-w-5xl mx-auto w-full">
       {/* Main Keypad Card */}
       <div className="w-full max-w-[380px] mx-auto lg:mx-0 flex flex-col flex-1 lg:flex-none justify-between lg:surface-card lg:rounded-3xl lg:p-6 lg:shadow-sm">
-        {/* Caller ID + Connection Status Row */}
+        {/* Caller ID Selector + Connection Status Row */}
         <div className="flex items-center justify-between gap-2 mb-3">
           {statusPill()}
-          <button
-            type="button"
-            onClick={copyCallerId}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono text-[var(--text-secondary)] bg-[var(--bg-subtle)] hover:opacity-85 transition"
-            title="Copy your Telnyx caller ID"
-          >
-            <span>{callerId ? formatPhoneDisplay(callerId) : 'No Caller ID'}</span>
-            {copiedCaller ? (
-              <Check className="w-3 h-3 text-emerald-500" />
+          <div className="inline-flex items-center gap-1 min-w-0">
+            {availableNumbers.length > 1 ? (
+              <select
+                value={callerId}
+                onChange={(e) => onSelectCallerId(e.target.value)}
+                aria-label="Outbound Caller ID"
+                title="Switch your active Telnyx Caller ID number"
+                className="px-2.5 py-1 rounded-full text-xs font-mono text-[var(--text-secondary)] bg-[var(--bg-subtle)] border border-transparent hover:border-[var(--border-subtle)] focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer max-w-[185px]"
+              >
+                {availableNumbers.map((n) => {
+                  const isAiDemo =
+                    n.phoneNumber.replace(/\D/g, '').slice(-10) ===
+                    demoAiNumber.replace(/\D/g, '').slice(-10);
+                  return (
+                    <option key={n.phoneNumber} value={n.phoneNumber}>
+                      {formatPhoneDisplay(n.phoneNumber)}
+                      {isAiDemo ? ' (AI Demo)' : ''}
+                    </option>
+                  );
+                })}
+              </select>
             ) : (
-              <Copy className="w-3 h-3 text-[var(--text-muted)]" />
+              <button
+                type="button"
+                onClick={copyCallerId}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono text-[var(--text-secondary)] bg-[var(--bg-subtle)] hover:opacity-85 transition"
+                title="Copy your Telnyx caller ID"
+              >
+                <span>{callerId ? formatPhoneDisplay(callerId) : 'No Caller ID'}</span>
+                {copiedCaller ? (
+                  <Check className="w-3 h-3 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3 h-3 text-[var(--text-muted)]" />
+                )}
+              </button>
             )}
-          </button>
+          </div>
         </div>
 
         {/* Silent Auto-Record + Live AI Demo Bridge Toggles */}

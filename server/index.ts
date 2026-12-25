@@ -604,6 +604,7 @@ async function bootstrap() {
       'City',
       'Phone',
       'Email',
+      'Caller ID Used',
       'Direction',
       'Duration (sec)',
       'Call Status',
@@ -638,6 +639,7 @@ async function bootstrap() {
           contact?.city || '',
           c.remoteNumber,
           contact?.email || '',
+          c.callerId || '',
           c.direction,
           c.durationSec,
           c.status,
@@ -702,7 +704,7 @@ async function bootstrap() {
       const practice = contact?.company ? ` — ${contact.company}` : '';
       md.push(`### ${title}${practice}`);
       md.push(
-        `- **Phone:** \`${c.remoteNumber}\` | **Date:** ${c.startedAt.slice(0, 16).replace('T', ' ')} UTC | **Duration:** ${c.durationSec}s | **Direction:** ${c.direction} | **Status:** ${c.status}`
+        `- **Phone:** \`${c.remoteNumber}\` | **Caller ID:** \`${c.callerId || '—'}\` | **Date:** ${c.startedAt.slice(0, 16).replace('T', ' ')} UTC | **Duration:** ${c.durationSec}s | **Direction:** ${c.direction} | **Status:** ${c.status}`
       );
       if (contact?.queueBatchName) md.push(`- **Muse Batch:** ${contact.queueBatchName} (${contact.queueBatchDate || ''})`);
       if (c.disposition || contact?.queueStatus) {
