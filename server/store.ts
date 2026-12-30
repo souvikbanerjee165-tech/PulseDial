@@ -4,7 +4,14 @@ import path from 'node:path';
 import { Firestore, FieldValue } from '@google-cloud/firestore';
 import { config } from './config.js';
 import { detectUsTimeZone } from './timezones.js';
-import type { CallRecord, Contact, ProductConfig, ProductId, SalesPlaybook } from './types.js';
+import type {
+  CallRecord,
+  Contact,
+  GeminiUsageEvent,
+  ProductConfig,
+  ProductId,
+  SalesPlaybook,
+} from './types.js';
 
 export interface DataStore {
   mode: 'file' | 'firestore';
@@ -33,11 +40,15 @@ export interface DataStore {
   updateCall(id: string, patch: Partial<Omit<CallRecord, 'id' | 'createdAt'>>): Promise<CallRecord | null>;
   deleteCall(id: string): Promise<boolean>;
   clearCalls(productId?: ProductId): Promise<void>;
+  recordGeminiUsage(input: Omit<GeminiUsageEvent, 'id' | 'createdAt'>): Promise<GeminiUsageEvent>;
+  listGeminiUsage(limit?: number): Promise<GeminiUsageEvent[]>;
+  clearGeminiUsage(): Promise<void>;
 }
 
 interface FileSchema {
   contacts: Contact[];
   calls: CallRecord[];
+  geminiUsage?: GeminiUsageEvent[];
   playbook?: SalesPlaybook;
   playbooks?: Partial<Record<ProductId, SalesPlaybook>>;
   productConfigs?: Partial<Record<ProductId, ProductConfig>>;
@@ -316,7 +327,13 @@ class LocalFileStore implements DataStore {
       };
       if (!parsed.productConfigs?.enamelsoft || !parsed.productConfigs?.baydispatch) mutated = true;
 
-      this.data = { contacts, calls, playbooks, productConfigs };
+      this.data = {
+        contacts,
+        calls,
+        geminiUsage: Array.isArray(parsed.geminiUsage) ? parsed.geminiUsage : [],
+        playbooks,
+        productConfigs,
+      };
       if (mutated) {
         await this.persist();
       }
@@ -642,6 +659,33 @@ class LocalFileStore implements DataStore {
     }
     await this.persist();
   }
+
+  async recordGeminiUsage(input: Omit<GeminiUsageEvent, 'id' | 'createdAt'>): Promise<GeminiUsageEvent> {
+    const ev: GeminiUsageEvent = {
+      ...input,
+      id: createId(),
+      createdAt: nowIso(),
+    };
+    if (!Array.isArray(this.data.geminiUsage)) this.data.geminiUsage = [];
+    this.data.geminiUsage.unshift(ev);
+    if (this.data.geminiUsage.length > 2000) {
+      this.data.geminiUsage = this.data.geminiUsage.slice(0, 2000);
+    }
+    await this.persist();
+    return ev;
+  }
+
+  async listGeminiUsage(limit = 2000): Promise<GeminiUsageEvent[]> {
+    const list = Array.isArray(this.data.geminiUsage) ? [...this.data.geminiUsage] : [];
+    return list
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
+  }
+
+  async clearGeminiUsage(): Promise<void> {
+    this.data.geminiUsage = [];
+    await this.persist();
+  }
 }
 
 class FirestoreStore implements DataStore {
@@ -650,12 +694,14 @@ class FirestoreStore implements DataStore {
   private contactsCol: string;
   private callsCol: string;
   private metaCol: string;
+  private geminiUsageCol: string;
 
   constructor() {
     this.db = new Firestore(config.gcpProjectId ? { projectId: config.gcpProjectId } : undefined);
     this.contactsCol = `${config.firestorePrefix}_contacts`;
     this.callsCol = `${config.firestorePrefix}_calls`;
     this.metaCol = `${config.firestorePrefix}_meta`;
+    this.geminiUsageCol = `${config.firestorePrefix}_gemini_usage`;
   }
 
   async init(): Promise<void> {
@@ -975,6 +1021,34 @@ class FirestoreStore implements DataStore {
       if (!productId || normProduct(c.productId) === productId) {
         batch.delete(doc.ref);
       }
+    }
+    await batch.commit();
+  }
+
+  async recordGeminiUsage(input: Omit<GeminiUsageEvent, 'id' | 'createdAt'>): Promise<GeminiUsageEvent> {
+    const ev: GeminiUsageEvent = {
+      ...input,
+      id: createId(),
+      createdAt: nowIso(),
+    };
+    await this.db.collection(this.geminiUsageCol).doc(ev.id).set(ev);
+    return ev;
+  }
+
+  async listGeminiUsage(limit = 2000): Promise<GeminiUsageEvent[]> {
+    const snap = await this.db
+      .collection(this.geminiUsageCol)
+      .orderBy('createdAt', 'desc')
+      .limit(limit)
+      .get();
+    return snap.docs.map((doc) => doc.data() as GeminiUsageEvent);
+  }
+
+  async clearGeminiUsage(): Promise<void> {
+    const snap = await this.db.collection(this.geminiUsageCol).get();
+    const batch = this.db.batch();
+    for (const doc of snap.docs) {
+      batch.delete(doc.ref);
     }
     await batch.commit();
   }

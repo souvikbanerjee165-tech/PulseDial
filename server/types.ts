@@ -108,6 +108,20 @@ export interface CallRecordingMeta {
   recordedAt: string;
 }
 
+export type GeminiOperation = 'parse_list' | 'script' | 'analyze_call' | 'daily_debrief';
+
+export interface GeminiUsageEvent {
+  id: string;
+  productId: ProductId | 'auto';
+  operation: GeminiOperation;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  hasAudio?: boolean;
+  createdAt: string;
+}
+
 export interface CallRecord {
   id: string;
   productId: ProductId;
@@ -124,6 +138,7 @@ export interface CallRecord {
   disposition?: string;
   notes?: string;
   isDemo?: boolean;
+  usedDemoBridge?: boolean;
   recording?: CallRecordingMeta;
   aiReview?: CallAiReview;
   createdAt: string;

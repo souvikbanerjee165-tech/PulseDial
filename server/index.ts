@@ -26,9 +26,25 @@ import {
   generateDailyDebrief,
   isGeminiConfigured,
   parseCallListMarkdown,
+  setGeminiUsageReporter,
 } from './gemini.js';
 import { detectUsTimeZone } from './timezones.js';
-import type { CallDirection, CallStatus, ProductId, TelnyxStatus } from './types.js';
+import type {
+  CallDirection,
+  CallStatus,
+  GeminiOperation,
+  ProductId,
+  TelnyxStatus,
+} from './types.js';
+
+const DEFAULT_USAGE_RATES = {
+  telnyxOutboundPerMin: 0.007,
+  telnyxInboundPerMin: 0.0052,
+  telnyxDemoBridgePerMin: 0.027,
+  telnyxNumberMonthlyUsd: 1.0,
+  geminiInputPer1M: 0.75,
+  geminiOutputPer1M: 3.0,
+};
 
 function parseProductId(value: unknown): ProductId {
   return value === 'baydispatch' ? 'baydispatch' : 'enamelsoft';
@@ -44,6 +60,9 @@ const __dirname = path.dirname(__filename);
 
 async function bootstrap() {
   const store = await createStore();
+  setGeminiUsageReporter(async (ev) => {
+    await store.recordGeminiUsage(ev);
+  });
   await ensureRecordingsRoot();
   const app = express();
 
@@ -419,6 +438,7 @@ async function bootstrap() {
       disposition: typeof req.body?.disposition === 'string' ? req.body.disposition.trim() || undefined : undefined,
       notes: typeof req.body?.notes === 'string' ? req.body.notes.trim() || undefined : undefined,
       isDemo: Boolean(req.body?.isDemo),
+      usedDemoBridge: Boolean(req.body?.usedDemoBridge),
       telnyxCallId: typeof req.body?.telnyxCallId === 'string' ? req.body.telnyxCallId : undefined,
     });
     res.status(201).json({ call });
@@ -913,6 +933,191 @@ async function bootstrap() {
         error: err instanceof Error ? err.message : 'Failed to analyze recording with Gemini.',
       });
     }
+  });
+
+  // Usage & Cost Analytics (real Gemini token counts + estimated Telnyx US voice charges)
+  api.get('/usage', async (req, res) => {
+    const rawRange = String(req.query.range || '30d');
+    const range: 'today' | '7d' | '30d' | 'all' =
+      rawRange === 'today' || rawRange === '7d' || rawRange === '30d' || rawRange === 'all'
+        ? rawRange
+        : '30d';
+    const rawPid = String(req.query.productId || 'all');
+    const productFilter: ProductId | 'all' =
+      rawPid === 'enamelsoft' || rawPid === 'baydispatch' ? rawPid : 'all';
+    const includeDemo = String(req.query.includeDemo || 'false') === 'true';
+
+    let cutoffMs = 0;
+    if (range === 'today') {
+      cutoffMs = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`).getTime();
+    } else if (range === '7d') {
+      cutoffMs = Date.now() - 7 * 86_400_000;
+    } else if (range === '30d') {
+      cutoffMs = Date.now() - 30 * 86_400_000;
+    }
+
+    const [allCalls, allGemini] = await Promise.all([
+      store.listCalls(2000, 'all'),
+      store.listGeminiUsage(2000),
+    ]);
+
+    const rates = DEFAULT_USAGE_RATES;
+
+    const telnyxByProduct = {
+      enamelsoft: { totalCalls: 0, connectedCalls: 0, connectedSeconds: 0, billedMinutes: 0, estimatedCallCostUsd: 0 },
+      baydispatch: { totalCalls: 0, connectedCalls: 0, connectedSeconds: 0, billedMinutes: 0, estimatedCallCostUsd: 0 },
+    };
+
+    let totalCalls = 0;
+    let connectedCalls = 0;
+    let connectedSeconds = 0;
+    let outboundBilledMinutes = 0;
+    let inboundBilledMinutes = 0;
+    let demoBridgeBilledMinutes = 0;
+    let estimatedCallCostUsd = 0;
+
+    for (const c of allCalls) {
+      const startedMs = new Date(c.startedAt).getTime();
+      if (cutoffMs > 0 && Number.isFinite(startedMs) && startedMs < cutoffMs) continue;
+      if (!includeDemo && c.isDemo) continue;
+      const cPid: ProductId = c.productId === 'baydispatch' ? 'baydispatch' : 'enamelsoft';
+      if (productFilter !== 'all' && cPid !== productFilter) continue;
+
+      const sec = Math.max(0, Math.round(Number(c.durationSec) || 0));
+      const billedMin = sec > 0 ? Math.ceil(sec / 60) : 0;
+      const perMinRate = c.usedDemoBridge
+        ? rates.telnyxDemoBridgePerMin
+        : c.direction === 'inbound'
+        ? rates.telnyxInboundPerMin
+        : rates.telnyxOutboundPerMin;
+      const callCost = billedMin * perMinRate;
+
+      totalCalls += 1;
+      telnyxByProduct[cPid].totalCalls += 1;
+
+      if (sec > 0) {
+        connectedCalls += 1;
+        connectedSeconds += sec;
+        telnyxByProduct[cPid].connectedCalls += 1;
+        telnyxByProduct[cPid].connectedSeconds += sec;
+        telnyxByProduct[cPid].billedMinutes += billedMin;
+        telnyxByProduct[cPid].estimatedCallCostUsd += callCost;
+        estimatedCallCostUsd += callCost;
+
+        if (c.usedDemoBridge) {
+          demoBridgeBilledMinutes += billedMin;
+        } else if (c.direction === 'inbound') {
+          inboundBilledMinutes += billedMin;
+        } else {
+          outboundBilledMinutes += billedMin;
+        }
+      }
+    }
+
+    const billedMinutes = outboundBilledMinutes + inboundBilledMinutes + demoBridgeBilledMinutes;
+    const exactMinutes = Number((connectedSeconds / 60).toFixed(2));
+
+    const emptyOp = () => ({ requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 });
+    const byOperation: Record<GeminiOperation, ReturnType<typeof emptyOp>> = {
+      parse_list: emptyOp(),
+      script: emptyOp(),
+      analyze_call: emptyOp(),
+      daily_debrief: emptyOp(),
+    };
+    const geminiByProduct: Record<ProductId | 'auto', ReturnType<typeof emptyOp>> = {
+      enamelsoft: emptyOp(),
+      baydispatch: emptyOp(),
+      auto: emptyOp(),
+    };
+
+    let geminiRequests = 0;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let totalTokens = 0;
+    let audioRequests = 0;
+    let geminiEstimatedCostUsd = 0;
+    const matchedEvents: typeof allGemini = [];
+
+    for (const ev of allGemini) {
+      const createdMs = new Date(ev.createdAt).getTime();
+      if (cutoffMs > 0 && Number.isFinite(createdMs) && createdMs < cutoffMs) continue;
+      if (productFilter !== 'all' && ev.productId !== productFilter) continue;
+
+      const evCost =
+        (ev.inputTokens / 1_000_000) * rates.geminiInputPer1M +
+        (ev.outputTokens / 1_000_000) * rates.geminiOutputPer1M;
+
+      geminiRequests += 1;
+      inputTokens += ev.inputTokens;
+      outputTokens += ev.outputTokens;
+      totalTokens += ev.totalTokens;
+      if (ev.hasAudio) audioRequests += 1;
+      geminiEstimatedCostUsd += evCost;
+
+      const opKey: GeminiOperation = byOperation[ev.operation] ? ev.operation : 'script';
+      byOperation[opKey].requests += 1;
+      byOperation[opKey].inputTokens += ev.inputTokens;
+      byOperation[opKey].outputTokens += ev.outputTokens;
+      byOperation[opKey].totalTokens += ev.totalTokens;
+      byOperation[opKey].estimatedCostUsd += evCost;
+
+      const pKey: ProductId | 'auto' =
+        ev.productId === 'enamelsoft' || ev.productId === 'baydispatch' ? ev.productId : 'auto';
+      geminiByProduct[pKey].requests += 1;
+      geminiByProduct[pKey].inputTokens += ev.inputTokens;
+      geminiByProduct[pKey].outputTokens += ev.outputTokens;
+      geminiByProduct[pKey].totalTokens += ev.totalTokens;
+      geminiByProduct[pKey].estimatedCostUsd += evCost;
+
+      if (matchedEvents.length < 40) {
+        matchedEvents.push(ev);
+      }
+    }
+
+    res.json({
+      range,
+      productId: productFilter,
+      includeDemo,
+      rates,
+      telnyx: {
+        totalCalls,
+        connectedCalls,
+        connectedSeconds,
+        exactMinutes,
+        billedMinutes,
+        outboundBilledMinutes,
+        inboundBilledMinutes,
+        demoBridgeBilledMinutes,
+        estimatedCallCostUsd: Number(estimatedCallCostUsd.toFixed(6)),
+        byProduct: {
+          enamelsoft: {
+            ...telnyxByProduct.enamelsoft,
+            estimatedCallCostUsd: Number(telnyxByProduct.enamelsoft.estimatedCallCostUsd.toFixed(6)),
+          },
+          baydispatch: {
+            ...telnyxByProduct.baydispatch,
+            estimatedCallCostUsd: Number(telnyxByProduct.baydispatch.estimatedCallCostUsd.toFixed(6)),
+          },
+        },
+      },
+      gemini: {
+        totalRequests: geminiRequests,
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        audioRequests,
+        estimatedCostUsd: Number(geminiEstimatedCostUsd.toFixed(6)),
+        byOperation,
+        byProduct: geminiByProduct,
+        recentEvents: matchedEvents,
+      },
+      combinedEstimatedCostUsd: Number((estimatedCallCostUsd + geminiEstimatedCostUsd).toFixed(6)),
+    });
+  });
+
+  api.delete('/usage/gemini', async (_req, res) => {
+    await store.clearGeminiUsage();
+    res.json({ ok: true });
   });
 
   app.use('/api', api);

@@ -1,4 +1,4 @@
-export type NavTab = 'dialer' | 'queue' | 'recents' | 'contacts' | 'settings';
+export type NavTab = 'dialer' | 'queue' | 'recents' | 'contacts' | 'usage' | 'settings';
 export type ProductId = 'enamelsoft' | 'baydispatch';
 export type UsTimeZone = 'ET' | 'CT' | 'PT';
 export type RotationMode = 'manual' | 'round_robin' | 'timezone_match';
@@ -129,6 +129,87 @@ export interface CallRecordingMeta {
   recordedAt: string;
 }
 
+export type GeminiOperation = 'parse_list' | 'script' | 'analyze_call' | 'daily_debrief';
+
+export interface GeminiUsageEvent {
+  id: string;
+  productId: ProductId | 'auto';
+  operation: GeminiOperation;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  hasAudio?: boolean;
+  createdAt: string;
+}
+
+export interface UsageRates {
+  telnyxOutboundPerMin: number;
+  telnyxInboundPerMin: number;
+  telnyxDemoBridgePerMin: number;
+  telnyxNumberMonthlyUsd: number;
+  geminiInputPer1M: number;
+  geminiOutputPer1M: number;
+}
+
+export interface UsageSummaryResponse {
+  range: 'today' | '7d' | '30d' | 'all';
+  productId: ProductId | 'all';
+  includeDemo: boolean;
+  rates: UsageRates;
+  telnyx: {
+    totalCalls: number;
+    connectedCalls: number;
+    connectedSeconds: number;
+    exactMinutes: number;
+    billedMinutes: number;
+    outboundBilledMinutes: number;
+    inboundBilledMinutes: number;
+    demoBridgeBilledMinutes: number;
+    estimatedCallCostUsd: number;
+    byProduct: Record<
+      ProductId,
+      {
+        totalCalls: number;
+        connectedCalls: number;
+        connectedSeconds: number;
+        billedMinutes: number;
+        estimatedCallCostUsd: number;
+      }
+    >;
+  };
+  gemini: {
+    totalRequests: number;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    audioRequests: number;
+    estimatedCostUsd: number;
+    byOperation: Record<
+      GeminiOperation,
+      {
+        requests: number;
+        inputTokens: number;
+        outputTokens: number;
+        totalTokens: number;
+        estimatedCostUsd: number;
+      }
+    >;
+    byProduct: Record<
+      ProductId | 'auto',
+      {
+        requests: number;
+        inputTokens: number;
+        outputTokens: number;
+        totalTokens: number;
+        estimatedCostUsd: number;
+      }
+    >;
+    recentEvents: GeminiUsageEvent[];
+  };
+  combinedEstimatedCostUsd: number;
+}
+
 export interface CallRecord {
   id: string;
   productId: ProductId;
@@ -145,6 +226,7 @@ export interface CallRecord {
   disposition?: string;
   notes?: string;
   isDemo?: boolean;
+  usedDemoBridge?: boolean;
   recording?: CallRecordingMeta;
   aiReview?: CallAiReview;
   createdAt: string;

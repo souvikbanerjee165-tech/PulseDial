@@ -300,6 +300,7 @@ export function useSoftphone({
             endedAt: new Date(endedAtMs).toISOString(),
             durationSec,
             isDemo: state.isDemo,
+            usedDemoBridge: Boolean(state.bridgeSessionId),
             telnyxCallId: state.callId,
           });
           onCallLogged(record);

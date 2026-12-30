@@ -8,6 +8,7 @@ import {
   Sun,
   Moon,
   Sparkles,
+  BarChart3,
 } from 'lucide-react';
 import { api, ApiError } from './lib/api';
 import { findContactByNumber, phoneMatchKey } from './lib/phone';
@@ -20,6 +21,7 @@ import { DialerView } from './components/DialerView';
 import { QueueView } from './components/QueueView';
 import { RecentsView } from './components/RecentsView';
 import { ContactsView } from './components/ContactsView';
+import { UsageView } from './components/UsageView';
 import { SettingsView } from './components/SettingsView';
 import { ContactModal } from './components/ContactModal';
 import { CallOverlay } from './components/CallOverlay';
@@ -572,6 +574,7 @@ export default function App() {
       badge: missedBadge > 0 ? missedBadge : undefined,
     },
     { id: 'contacts', label: 'Contacts', icon: <Users className="w-5 h-5" /> },
+    { id: 'usage', label: 'Usage', icon: <BarChart3 className="w-5 h-5" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-5 h-5" /> },
   ];
 
@@ -854,6 +857,14 @@ export default function App() {
           />
         )}
 
+        {tab === 'usage' && (
+          <UsageView
+            activeProduct={activeProduct}
+            activeProductLabel={activeConfig.displayName}
+            ownedNumbersCount={availableNumbers.length}
+          />
+        )}
+
         {tab === 'settings' && (
           <SettingsView
             activeProduct={activeProduct}
@@ -876,7 +887,7 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav className="lg:hidden grid grid-cols-5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0 safe-bottom pt-1.5 px-1">
+      <nav className="lg:hidden grid grid-cols-6 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0 safe-bottom pt-1.5 px-0.5">
         {navItems.map((item) => {
           const active = tab === item.id;
           return (

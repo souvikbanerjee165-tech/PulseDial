@@ -9,6 +9,7 @@ import type {
   ProductId,
   SalesPlaybook,
   ServerStatus,
+  UsageSummaryResponse,
   VerifyResponse,
 } from '../types';
 
@@ -298,4 +299,20 @@ export const api = {
       `/api/calls/${encodeURIComponent(callId)}/analyze`,
       { method: 'POST', body: '{}' }
     ),
+
+  getUsage: (params?: {
+    range?: 'today' | '7d' | '30d' | 'all';
+    productId?: ProductId | 'all';
+    includeDemo?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.range) qs.set('range', params.range);
+    if (params?.productId) qs.set('productId', params.productId);
+    if (params?.includeDemo !== undefined) qs.set('includeDemo', String(params.includeDemo));
+    const s = qs.toString();
+    return request<UsageSummaryResponse>(s ? `/api/usage?${s}` : '/api/usage');
+  },
+
+  clearGeminiUsage: () =>
+    request<{ ok: boolean }>('/api/usage/gemini', { method: 'DELETE' }),
 };

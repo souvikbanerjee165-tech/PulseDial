@@ -8,12 +8,21 @@ import type {
   CallScript,
   Contact,
   DailyDebrief,
+  GeminiOperation,
+  GeminiUsageEvent,
   ProductId,
   SalesPlaybook,
   UsTimeZone,
 } from './types.js';
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+type GeminiUsageReporter = (ev: Omit<GeminiUsageEvent, 'id' | 'createdAt'>) => Promise<void> | void;
+let usageReporter: GeminiUsageReporter | null = null;
+
+export function setGeminiUsageReporter(fn: GeminiUsageReporter | null): void {
+  usageReporter = fn;
+}
 
 export function isGeminiConfigured(): boolean {
   return Boolean(config.geminiApiKey);
@@ -28,6 +37,11 @@ async function callGeminiJson<T>(params: {
   parts: GeminiPart[];
   systemInstruction?: string;
   temperature?: number;
+  usage?: {
+    productId: ProductId | 'auto';
+    operation: GeminiOperation;
+    hasAudio?: boolean;
+  };
 }): Promise<T> {
   if (!config.geminiApiKey) {
     throw new Error('GEMINI_API_KEY is not set in .env yet. Add your key on the server and restart.');
@@ -65,7 +79,36 @@ async function callGeminiJson<T>(params: {
     candidates?: Array<{
       content?: { parts?: Array<{ text?: string }> };
     }>;
+    usageMetadata?: {
+      promptTokenCount?: number;
+      candidatesTokenCount?: number;
+      thoughtsTokenCount?: number;
+      totalTokenCount?: number;
+    };
   };
+
+  if (usageReporter && params.usage) {
+    const um = json.usageMetadata;
+    const inputTokens = Math.max(0, Number(um?.promptTokenCount) || 0);
+    const outputTokens = Math.max(
+      0,
+      (Number(um?.candidatesTokenCount) || 0) + (Number(um?.thoughtsTokenCount) || 0)
+    );
+    const totalTokens = Math.max(inputTokens + outputTokens, Number(um?.totalTokenCount) || 0);
+    try {
+      await usageReporter({
+        productId: params.usage.productId,
+        operation: params.usage.operation,
+        model: config.geminiModel,
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        hasAudio: params.usage.hasAudio,
+      });
+    } catch (err) {
+      console.error('Failed to record Gemini usage telemetry:', err);
+    }
+  }
 
   const rawText = json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
   if (!rawText) {
@@ -172,6 +215,10 @@ ${params.markdown.slice(0, 40000)}`;
     systemInstruction,
     parts: [{ text: prompt }],
     temperature: 0.15,
+    usage: {
+      productId: params.targetProduct,
+      operation: 'parse_list',
+    },
   });
 
   const rawLeads = Array.isArray(parsed.leads) ? parsed.leads : [];
@@ -343,6 +390,10 @@ Return STRICT JSON:
       `You write short, conversational, zero-fluff phone scripts for B2B SaaS founders selling ${params.playbook.productName}. Every line must be easy to glance at and read aloud naturally while on a call.`,
     parts: [{ text: prompt }],
     temperature: 0.45,
+    usage: {
+      productId: params.playbook.productId || 'enamelsoft',
+      operation: 'script',
+    },
   });
 
   const fallback = buildFallbackScript(params);
@@ -426,6 +477,11 @@ Return STRICT JSON:
       },
     ],
     temperature: 0.25,
+    usage: {
+      productId: params.playbook.productId || 'enamelsoft',
+      operation: 'analyze_call',
+      hasAudio: true,
+    },
   });
 
   const interestRaw = String(parsed.interestLevel || 'unknown').toLowerCase();
@@ -503,6 +559,10 @@ Return STRICT JSON:
     systemInstruction: `You are a sharp B2B SaaS sales director running a daily end-of-day call debrief for ${params.playbook.productName}. Extract concrete, repeatable patterns from real call logs and reviews — zero fluff.`,
     parts: [{ text: prompt }],
     temperature: 0.25,
+    usage: {
+      productId: params.productId,
+      operation: 'daily_debrief',
+    },
   });
 
   return {
