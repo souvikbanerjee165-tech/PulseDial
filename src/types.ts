@@ -1,4 +1,28 @@
 export type NavTab = 'dialer' | 'queue' | 'recents' | 'contacts' | 'settings';
+export type ProductId = 'enamelsoft' | 'baydispatch';
+export type UsTimeZone = 'ET' | 'CT' | 'PT';
+export type RotationMode = 'manual' | 'round_robin' | 'timezone_match';
+
+export interface RotationNumberSlot {
+  phoneNumber: string;
+  timeZone: UsTimeZone | 'ANY';
+  label?: string;
+  enabled: boolean;
+}
+
+export interface ProductConfig {
+  productId: ProductId;
+  displayName: string;
+  accentColor: 'emerald' | 'indigo';
+  rotationNumbers: RotationNumberSlot[];
+  rotationMode: RotationMode;
+  activeCallerId: string;
+  lastRotatedIndex: number;
+  demoBridgeEnabled: boolean;
+  demoAiNumber: string;
+  demoAiName: string;
+  updatedAt: string;
+}
 
 export type TelnyxMode = 'token' | 'sip' | 'demo';
 
@@ -43,6 +67,7 @@ export interface CallAiReview {
 }
 
 export interface DailyDebrief {
+  productId?: ProductId;
   date: string;
   totalCallsAnalyzed: number;
   headline: string;
@@ -54,6 +79,7 @@ export interface DailyDebrief {
 }
 
 export interface SalesPlaybook {
+  productId?: ProductId;
   productName: string;
   demoNumber: string;
   details: string;
@@ -63,11 +89,13 @@ export interface SalesPlaybook {
 
 export interface Contact {
   id: string;
+  productId: ProductId;
   name: string;
   phone: string;
   company?: string;
   email?: string;
   city?: string;
+  timeZone?: UsTimeZone;
   priority?: 'high' | 'medium' | 'low';
   queueOrder?: number;
   queueBatchDate?: string;
@@ -103,6 +131,7 @@ export interface CallRecordingMeta {
 
 export interface CallRecord {
   id: string;
+  productId: ProductId;
   callControlId?: string;
   telnyxCallId?: string;
   direction: CallDirection;

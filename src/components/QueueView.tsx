@@ -13,37 +13,45 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatPhoneDisplay } from '../lib/phone';
-import type { Contact } from '../types';
+import type { Contact, ProductId, UsTimeZone } from '../types';
 
 interface QueueViewProps {
+  activeProduct: ProductId;
+  productLabel: string;
   contacts: Contact[];
   geminiConfigured: boolean;
   onContactsImported: (updated: Contact[]) => void;
   onUpdateContact: (id: string, patch: Partial<Contact>) => Promise<void>;
-  onCall: (number: string, name?: string) => void;
+  onCall: (number: string, name?: string, city?: string) => void;
   onOpenTeleprompter: (contact: Contact) => void;
+  onOpenMuseIntake: () => void;
 }
 
 const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 
 export function QueueView({
+  activeProduct,
+  productLabel,
   contacts,
   geminiConfigured,
   onContactsImported,
   onUpdateContact,
   onCall,
   onOpenTeleprompter,
+  onOpenMuseIntake,
 }: QueueViewProps) {
   const [markdown, setMarkdown] = useState('');
   const [batchDate, setBatchDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [batchName, setBatchName] = useState('');
   const [selectedBatch, setSelectedBatch] = useState<string>('all');
+  const [tzFilter, setTzFilter] = useState<'all' | UsTimeZone>('all');
   const [showImporter, setShowImporter] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<'pending' | 'all' | 'interested' | 'called'>('pending');
   const fileRef = useRef<HTMLInputElement>(null);
+  const isBay = activeProduct === 'baydispatch';
 
   const batches = useMemo(() => {
     const map = new Map<string, { key: string; date: string; name: string; count: number }>();
@@ -82,17 +90,21 @@ export function QueueView({
 
   const filteredQueue = useMemo(() => {
     return queuedContacts.filter((c) => {
+      if (tzFilter !== 'all' && c.timeZone !== tzFilter) return false;
       const st = c.queueStatus || 'pending';
       if (filter === 'pending') return st === 'pending';
       if (filter === 'interested') return st === 'interested' || st === 'booked';
       if (filter === 'called') return st === 'called' || st === 'skipped';
       return true;
     });
-  }, [queuedContacts, filter]);
+  }, [queuedContacts, filter, tzFilter]);
 
   const nextUp = useMemo(
-    () => queuedContacts.find((c) => (c.queueStatus || 'pending') === 'pending') || null,
-    [queuedContacts]
+    () =>
+      queuedContacts.find(
+        (c) => (tzFilter === 'all' || c.timeZone === tzFilter) && (c.queueStatus || 'pending') === 'pending'
+      ) || null,
+    [queuedContacts, tzFilter]
   );
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -112,14 +124,14 @@ export function QueueView({
     setError('');
     setStatusMsg('');
     try {
-      const res = await api.parseMuseCallList(
-        markdown.trim(),
-        batchDate || undefined,
-        batchName.trim() || undefined
-      );
+      const res = await api.parseMuseCallList(markdown.trim(), {
+        targetProduct: activeProduct,
+        batchDate: batchDate || undefined,
+        batchName: batchName.trim() || undefined,
+      });
       onContactsImported(res.contacts);
       setStatusMsg(
-        `Organized ${res.count} lead${res.count === 1 ? '' : 's'} into "${res.batchName}" (${res.batchDate}).`
+        `Organized ${res.count} lead${res.count === 1 ? '' : 's'} into "${res.batchName}" (${res.batchDate}) for ${productLabel}.`
       );
       setSelectedBatch(`${res.batchDate}::${res.batchName}`);
       setMarkdown('');
@@ -160,14 +172,20 @@ export function QueueView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)] flex items-center gap-2">
-            <span>Call Queue</span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/12 text-violet-700 dark:text-violet-300">
+            <span>{productLabel} Queue</span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                isBay
+                  ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
               <Sparkles className="w-3 h-3" />
               AI Prep
             </span>
           </h1>
           <p className="text-xs text-[var(--text-muted)] mt-0.5">
-            Upload your daily Muse <code className="font-mono">.md</code> list — Gemini prioritizes leads &amp; feeds the teleprompter.
+            Upload a {productLabel} list or use Centralized Muse Intake to auto-route mixed leads.
           </p>
         </div>
 
@@ -181,19 +199,26 @@ export function QueueView({
           />
           <button
             type="button"
+            onClick={onOpenMuseIntake}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition shadow-sm"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Muse Intake</span>
+          </button>
+          <button
+            type="button"
             onClick={() => fileRef.current?.click()}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Upload .md</span>
+            <span className="hidden sm:inline">Upload .md</span>
           </button>
           <button
             type="button"
             onClick={() => setShowImporter((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Paste List</span>
+            <span>Paste</span>
           </button>
         </div>
       </div>
@@ -314,7 +339,7 @@ export function QueueView({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
-              onClick={() => onCall(nextUp.phone, nextUp.name)}
+              onClick={() => onCall(nextUp.phone, nextUp.name, nextUp.city)}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold transition shadow-md shadow-emerald-500/25"
             >
               <Phone className="w-4 h-4 fill-current" />
@@ -369,20 +394,38 @@ export function QueueView({
               ))}
             </div>
 
-            {batches.length > 0 && (
-              <select
-                value={selectedBatch}
-                onChange={(e) => setSelectedBatch(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-              >
-                <option value="all">All Batches (Newest Date First)</option>
-                {batches.map((b) => (
-                  <option key={b.key} value={b.key}>
-                    {b.date} · {b.name} ({b.count})
-                  </option>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)]">
+                {(['all', 'ET', 'CT', 'PT'] as const).map((tz) => (
+                  <button
+                    key={tz}
+                    type="button"
+                    onClick={() => setTzFilter(tz)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold transition ${
+                      tzFilter === tz
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {tz === 'all' ? 'All TZ' : tz}
+                  </button>
                 ))}
-              </select>
-            )}
+              </div>
+              {batches.length > 0 && (
+                <select
+                  value={selectedBatch}
+                  onChange={(e) => setSelectedBatch(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                >
+                  <option value="all">All Batches (Newest Date First)</option>
+                  {batches.map((b) => (
+                    <option key={b.key} value={b.key}>
+                      {b.date} · {b.name} ({b.count})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           </div>
 
           <div className="surface-card rounded-3xl overflow-hidden divide-y divide-[var(--border-subtle)]">
@@ -403,6 +446,11 @@ export function QueueView({
                         {c.name}
                       </span>
                       {priorityBadge(c.priority)}
+                      {c.timeZone && (
+                        <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300">
+                          {c.timeZone}
+                        </span>
+                      )}
                       {c.queueStatus && c.queueStatus !== 'pending' && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-medium capitalize bg-blue-500/10 text-blue-700 dark:text-blue-300">
                           {c.queueStatus}
@@ -443,7 +491,7 @@ export function QueueView({
                     </select>
                     <button
                       type="button"
-                      onClick={() => onCall(c.phone, c.name)}
+                      onClick={() => onCall(c.phone, c.name, c.city)}
                       className="w-9 h-9 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500 hover:text-white flex items-center justify-center transition"
                       title={`Call ${c.name}`}
                     >

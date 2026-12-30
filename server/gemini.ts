@@ -1,7 +1,17 @@
 import fs from 'node:fs/promises';
 import { config } from './config.js';
 import { resolveRecordingPath } from './recordings.js';
-import type { CallAiReview, CallRecord, CallScript, Contact, DailyDebrief, SalesPlaybook } from './types.js';
+import { detectUsTimeZone } from './timezones.js';
+import type {
+  CallAiReview,
+  CallRecord,
+  CallScript,
+  Contact,
+  DailyDebrief,
+  ProductId,
+  SalesPlaybook,
+  UsTimeZone,
+} from './types.js';
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -62,17 +72,18 @@ async function callGeminiJson<T>(params: {
     throw new Error('Gemini returned an empty response.');
   }
 
-  // Strip optional markdown code fences just in case
   const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
   return JSON.parse(cleaned) as T;
 }
 
 export interface ParsedMuseLead {
+  productId: ProductId;
   name: string;
   phone: string;
   company?: string;
   email?: string;
   city?: string;
+  timeZone?: UsTimeZone;
   priority: 'high' | 'medium' | 'low';
   tags: string[];
   notes?: string;
@@ -89,31 +100,59 @@ function normalizePhoneSimple(raw: string): string {
   return `+${digits}`;
 }
 
+function normalizeTimeZone(raw: unknown, phone: string, city?: string): UsTimeZone | undefined {
+  const upper = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (upper === 'ET' || upper === 'EST' || upper === 'EDT' || upper === 'EASTERN') return 'ET';
+  if (upper === 'CT' || upper === 'CST' || upper === 'CDT' || upper === 'CENTRAL' || upper === 'MT' || upper === 'MST' || upper === 'MDT' || upper === 'MOUNTAIN') return 'CT';
+  if (upper === 'PT' || upper === 'PST' || upper === 'PDT' || upper === 'PACIFIC') return 'PT';
+  return detectUsTimeZone({ phone, city });
+}
+
 export async function parseCallListMarkdown(params: {
   markdown: string;
-  playbook: SalesPlaybook;
+  targetProduct: ProductId | 'auto';
+  playbooks: Record<ProductId, SalesPlaybook>;
 }): Promise<ParsedMuseLead[]> {
-  const systemInstruction = `You are a dental SaaS sales operations assistant. Parse raw Markdown call lists (often exported from Muse) into clean, prioritized outbound call queue entries. Keep EVERY useful detail about each dentist/clinic inside aiContext so the salesperson and AI coach know full context before and after calling.`;
+  const isAuto = params.targetProduct === 'auto';
+  const explicitTarget: ProductId | null = params.targetProduct === 'auto' ? null : params.targetProduct;
+  const systemInstruction = explicitTarget === null
+    ? 'You are a B2B SaaS sales operations assistant managing TWO separate products: EnamelSoft (dental AI receptionist) and BayDispatch (AI dispatch/scheduling for towing, HVAC, plumbing, home-service, and logistics operators). Parse raw Markdown call lists from Muse into clean, prioritized outbound call queue entries, accurately routing EACH lead to either "enamelsoft" or "baydispatch", detecting its US time zone (ET, CT, or PT), and preserving every useful research detail in aiContext.'
+    : `You are a B2B SaaS sales operations assistant for ${params.playbooks[explicitTarget].productName}. Parse raw Markdown call lists (often exported from Muse) into clean, prioritized outbound call queue entries, detecting US time zone (ET, CT, or PT) and keeping EVERY useful detail inside aiContext so the salesperson and AI coach know full context before and after calling.`;
 
-  const prompt = `Product being sold:
-${params.playbook.productName} (Live AI Demo Line: ${params.playbook.demoNumber})
-${params.playbook.details}
-${params.playbook.learnedInsights ? `\nLEARNED FROM PAST CALLS:\n${params.playbook.learnedInsights}\n` : ''}
+  const productContext = explicitTarget === null
+    ? `TWO PRODUCTS AVAILABLE FOR ROUTING:
+1. productId: "enamelsoft"
+   - ${params.playbooks.enamelsoft.productName} (Demo: ${params.playbooks.enamelsoft.demoNumber || 'N/A'})
+   - ${params.playbooks.enamelsoft.details}
+   ${params.playbooks.enamelsoft.learnedInsights ? `- Learnings: ${params.playbooks.enamelsoft.learnedInsights}` : ''}
+
+2. productId: "baydispatch"
+   - ${params.playbooks.baydispatch.productName} (Demo: ${params.playbooks.baydispatch.demoNumber || 'N/A'})
+   - ${params.playbooks.baydispatch.details}
+   ${params.playbooks.baydispatch.learnedInsights ? `- Learnings: ${params.playbooks.baydispatch.learnedInsights}` : ''}`
+    : `Product being sold (productId: "${explicitTarget}"):
+${params.playbooks[explicitTarget].productName} (Live AI Demo Line: ${params.playbooks[explicitTarget].demoNumber || 'N/A'})
+${params.playbooks[explicitTarget].details}
+${params.playbooks[explicitTarget].learnedInsights ? `\nLEARNED FROM PAST CALLS:\n${params.playbooks[explicitTarget].learnedInsights}\n` : ''}`;
+
+  const prompt = `${productContext}
 
 Parse the Markdown call list below into a prioritized JSON array of leads sorted from HIGHEST priority to call first down to lowest.
 Return JSON strictly matching this shape:
 {
   "leads": [
     {
-      "name": "Dentist or Practice Contact Name",
+      "productId": "enamelsoft" | "baydispatch",
+      "name": "Contact or Business Owner Name",
       "phone": "+1XXXXXXXXXX",
-      "company": "Dental Practice Name",
+      "company": "Company / Practice Name",
       "email": "optional email or empty string",
       "city": "City, State",
+      "timeZone": "ET" | "CT" | "PT",
       "priority": "high" | "medium" | "low",
       "tags": ["Muse List", "short reason tag"],
       "notes": "1 concise line summary of why to call first / best angle",
-      "aiContext": "ALL relevant details from the markdown about this clinic/dentist: specialty, reviews, missed-call pain points, website notes, PMS/software, hours, talking points, personalization hooks."
+      "aiContext": "ALL relevant details from the markdown about this lead: industry/specialty, reviews, missed-call pain points, website notes, software/tools, hours, talking points, personalization hooks."
     }
   ]
 }
@@ -121,7 +160,9 @@ Return JSON strictly matching this shape:
 Rules:
 - Skip any entry without a phone number.
 - Normalize US/Canada phone numbers to E.164 (+1XXXXXXXXXX).
-- Sort high priority leads first based on fit for ${params.playbook.productName} (e.g., busy practices, high call volume, missed-call complaints, multiple providers, no online booking/AI).
+- ${isAuto ? 'Route dental practices, dentists, orthodontists, clinics -> "enamelsoft". Route dispatch, towing, HVAC, plumbing, electrical, locksmith, roofing, field service, fleet, logistics, home services -> "baydispatch". If unclear, infer from the markdown title/context.' : `Set EVERY lead's productId to "${params.targetProduct}".`}
+- Infer US timeZone ("ET", "CT", or "PT"; map Mountain to "CT") from state/city or area code.
+- Sort high priority leads first.
 - Do NOT invent facts that are not in the markdown.
 
 MARKDOWN CALL LIST:
@@ -142,16 +183,28 @@ ${params.markdown.slice(0, 40000)}`;
     const company = typeof item.company === 'string' ? item.company.trim() : '';
     if (!rawPhone || (!name && !company)) continue;
 
+    const phone = normalizePhoneSimple(rawPhone);
+    const city = typeof item.city === 'string' && item.city.trim() ? item.city.trim() : undefined;
+
+    const rawProduct = String(item.productId || '').toLowerCase().trim();
+    const productId: ProductId = isAuto
+      ? rawProduct === 'baydispatch'
+        ? 'baydispatch'
+        : 'enamelsoft'
+      : (params.targetProduct as ProductId);
+
     const prioRaw = String(item.priority || 'medium').toLowerCase();
     const priority: 'high' | 'medium' | 'low' =
       prioRaw === 'high' ? 'high' : prioRaw === 'low' ? 'low' : 'medium';
 
     results.push({
+      productId,
       name: name || company,
-      phone: normalizePhoneSimple(rawPhone),
+      phone,
       company: company || undefined,
       email: typeof item.email === 'string' && item.email.trim() ? item.email.trim() : undefined,
-      city: typeof item.city === 'string' && item.city.trim() ? item.city.trim() : undefined,
+      city,
+      timeZone: normalizeTimeZone(item.timeZone, phone, city),
       priority,
       tags: Array.isArray(item.tags)
         ? item.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
@@ -172,36 +225,51 @@ export function buildFallbackScript(params: {
   playbook: SalesPlaybook;
   customNote?: string;
 }): CallScript {
-  const who = params.contact?.name || 'Doctor';
-  const practice = params.contact?.company || 'your practice';
-  const angle = params.customNote || params.contact?.notes || 'missed calls and front-desk overload';
-  const demo = params.playbook.demoNumber || config.demoAiNumber;
+  const who = params.contact?.name || 'there';
+  const company = params.contact?.company || 'your business';
+  const angle = params.customNote || params.contact?.notes || 'missed inbound calls and after-hours coverage';
+  const demo = params.playbook.demoNumber || '';
+  const isBay = params.playbook.productId === 'baydispatch';
 
   return {
-    opener: `Hi ${who}, this is Souvik with ${params.playbook.productName}. Did I catch you for 20 seconds between patients? I'm reaching out to ${practice} about ${angle}.`,
-    discoveryQuestions: [
-      `When your front desk is busy checking someone in or on lunch, what happens to incoming patient calls?`,
-      `Roughly how many new-patient calls do you think go to voicemail in a busy week?`,
-      `If an AI receptionist answered in under a second, sounded natural, and booked directly into your schedule, would that help your team?`,
-    ],
-    valuePitch: `${params.playbook.productName} answers 100% of calls 24/7 in a natural human voice, handles FAQs, qualifies emergencies, and books appointments while freeing up your front desk to focus on patients in the chair.`,
-    aiDemoTransition: `Actually, you don't have to take my word for it — I can bring our live AI receptionist right onto this call for 60 seconds so you can test it like a real patient. I'll stay muted and hop back on right after. Ready to hear it?`,
+    opener: `Hi ${who}, this is Souvik with ${params.playbook.productName}. Did I catch you for 20 seconds? I'm reaching out to ${company} about ${angle}.`,
+    discoveryQuestions: isBay
+      ? [
+          'When your team is already juggling active jobs or after hours, what happens to new inbound dispatch calls?',
+          'Roughly how many urgent jobs a week slip to voicemail when lines are busy?',
+          'If an AI dispatcher answered immediately, captured job details and urgency, and routed or booked it automatically, would that help?',
+        ]
+      : [
+          'When your front desk is busy checking someone in or on lunch, what happens to incoming patient calls?',
+          'Roughly how many new-patient calls do you think go to voicemail in a busy week?',
+          'If an AI receptionist answered in under a second, sounded natural, and booked directly into your schedule, would that help your team?',
+        ],
+    valuePitch: isBay
+      ? `${params.playbook.productName} answers 100% of calls 24/7 in a natural voice, captures caller details, address, and urgency, triages emergencies, and schedules or dispatches jobs so you never lose work to voicemail.`
+      : `${params.playbook.productName} answers 100% of calls 24/7 in a natural human voice, handles FAQs, qualifies emergencies, and books appointments while freeing up your front desk to focus on patients in the chair.`,
+    aiDemoTransition: demo
+      ? `Actually, you don't have to take my word for it — I can bring our live AI agent right onto this call for 60 seconds so you can test it like a real customer. I'll stay muted and hop back on right after. Ready to hear it?`
+      : `Would you be open to a quick 2-minute live walkthrough later today or tomorrow so you can hear how naturally it handles a real call?`,
     objections: [
       {
-        label: 'Have front desk staff',
-        rebuttal: `Totally fair — most of our clinics do too. We don't replace your staff; we catch the overflow, lunch breaks, and after-hours calls they physically can't pick up so those patients don't call the dentist down the street.`,
+        label: isBay ? 'Have a dispatcher' : 'Have front desk staff',
+        rebuttal: `Totally fair — most of our customers do too. We don't replace your team; we catch the overflow, peak spikes, and after-hours calls they physically can't pick up so those jobs don't go to a competitor.`,
       },
       {
         label: 'Too expensive',
-        rebuttal: `A single rescued new patient or crown/implant case usually pays for the entire month. Want to hear it live for 60 seconds first before we even talk numbers?`,
+        rebuttal: `Just one or two rescued high-value calls usually pays for the entire month. Want to test it quickly before we even talk numbers?`,
       },
       {
         label: 'Send me info',
-        rebuttal: `Happy to! What's the best email? I'll send a one-tap link to our live AI demo line (${demo}) — or if you have 30 seconds right now, I can let you hear it immediately on this call.`,
+        rebuttal: demo
+          ? `Happy to! What's the best email? I'll send a one-tap link to our live demo line (${demo}) — or if you have 30 seconds right now, you can hear it immediately.`
+          : `Happy to! What's the best email? I'll send a concise summary with a link to grab a quick walkthrough.`,
       },
       {
         label: 'Busy right now',
-        rebuttal: `Completely respect your schedule. What's a better 2-minute window tomorrow, or should I email you our live demo number (${demo}) to try after hours?`,
+        rebuttal: demo
+          ? `Completely respect your schedule. What's a better 2-minute window tomorrow, or should I email you our live demo number (${demo}) to try after hours?`
+          : `Completely respect your schedule. What's a better 2-minute window tomorrow to reconnect?`,
       },
     ],
     generatedAt: new Date().toISOString(),
@@ -229,18 +297,23 @@ export async function generateCallScript(params: {
     })
     .join('\n');
 
-  const prompt = `Create a crisp, natural, punchy cold-call teleprompter script for a salesperson selling ${params.playbook.productName} to a dental practice.
+  const demoInstruction = params.playbook.demoNumber
+    ? `Smooth 1-2 sentence transition into bringing the live AI demo (${params.playbook.demoNumber}) onto the 3-way call while the rep listens muted`
+    : 'Smooth 1-2 sentence close asking for a quick 2-minute live demo or callback';
+
+  const prompt = `Create a crisp, natural, punchy cold-call teleprompter script for a salesperson selling ${params.playbook.productName}.
 
 PRODUCT PLAYBOOK:
 ${params.playbook.details}
 ${params.playbook.learnedInsights ? `\nLEARNED FROM PAST CALLS (apply these insights!):\n${params.playbook.learnedInsights}\n` : ''}
-Live AI Demo Line: ${params.playbook.demoNumber}
+Live AI Demo Line: ${params.playbook.demoNumber || 'None configured'}
 
-CALLER / PRACTICE DETAILS:
+CALLER / LEAD DETAILS:
 - Name: ${params.contact?.name || 'Unknown'}
-- Practice: ${params.contact?.company || 'Unknown'}
+- Company / Practice: ${params.contact?.company || 'Unknown'}
 - Phone: ${params.contact?.phone || 'Unknown'}
 - City: ${params.contact?.city || 'Unknown'}
+- US Time Zone: ${params.contact?.timeZone || 'Unknown'}
 - Priority: ${params.contact?.priority || 'medium'}
 - Tags: ${(params.contact?.tags || []).join(', ') || 'None'}
 - Notes: ${params.contact?.notes || 'None'}
@@ -252,39 +325,42 @@ ${pastSummary || 'First call — no history yet.'}
 
 Return STRICT JSON:
 {
-  "opener": "Short, natural, non-salesy 1-2 sentence opener personalized to this practice",
-  "discoveryQuestions": ["3 short natural questions tailored to their clinic"],
+  "opener": "Short, natural, non-salesy 1-2 sentence opener personalized to this prospect",
+  "discoveryQuestions": ["3 short natural questions tailored to this prospect"],
   "valuePitch": "2-3 crisp spoken sentences tailored to their pain points",
-  "aiDemoTransition": "Smooth 1-2 sentence transition into bringing the live AI receptionist (${params.playbook.demoNumber}) onto the 3-way call while the rep listens muted",
+  "aiDemoTransition": "${demoInstruction}",
   "objections": [
-    { "label": "Have front desk staff", "rebuttal": "..." },
+    { "label": "Already have staff", "rebuttal": "..." },
     { "label": "Too expensive", "rebuttal": "..." },
     { "label": "Send me info", "rebuttal": "..." },
     { "label": "Busy right now", "rebuttal": "..." },
-    { "label": "PMS / integration?", "rebuttal": "..." }
+    { "label": "Setup / integration?", "rebuttal": "..." }
   ]
 }`;
 
   const parsed = await callGeminiJson<Partial<CallScript>>({
     systemInstruction:
-      'You write short, conversational, zero-fluff phone scripts for dental SaaS founders. Every line must be easy to glance at and read aloud naturally while on a call.',
+      `You write short, conversational, zero-fluff phone scripts for B2B SaaS founders selling ${params.playbook.productName}. Every line must be easy to glance at and read aloud naturally while on a call.`,
     parts: [{ text: prompt }],
     temperature: 0.45,
   });
 
+  const fallback = buildFallbackScript(params);
   return {
-    opener: parsed.opener || buildFallbackScript(params).opener,
-    discoveryQuestions: Array.isArray(parsed.discoveryQuestions) && parsed.discoveryQuestions.length > 0
-      ? parsed.discoveryQuestions.map(String).slice(0, 4)
-      : buildFallbackScript(params).discoveryQuestions,
-    valuePitch: parsed.valuePitch || buildFallbackScript(params).valuePitch,
-    aiDemoTransition: parsed.aiDemoTransition || buildFallbackScript(params).aiDemoTransition,
-    objections: Array.isArray(parsed.objections) && parsed.objections.length > 0
-      ? parsed.objections.slice(0, 6).map((o) => ({
-          label: String(o.label || 'Objection'),
-          rebuttal: String(o.rebuttal || ''),
-        }))
-      : buildFallbackScript(params).objections,
+    opener: parsed.opener || fallback.opener,
+    discoveryQuestions:
+      Array.isArray(parsed.discoveryQuestions) && parsed.discoveryQuestions.length > 0
+        ? parsed.discoveryQuestions.map(String).slice(0, 4)
+        : fallback.discoveryQuestions,
+    valuePitch: parsed.valuePitch || fallback.valuePitch,
+    aiDemoTransition: parsed.aiDemoTransition || fallback.aiDemoTransition,
+    objections:
+      Array.isArray(parsed.objections) && parsed.objections.length > 0
+        ? parsed.objections.slice(0, 6).map((o) => ({
+            label: String(o.label || 'Objection'),
+            rebuttal: String(o.rebuttal || ''),
+          }))
+        : fallback.objections,
     generatedAt: new Date().toISOString(),
     source: 'gemini',
   };
@@ -311,12 +387,12 @@ export async function analyzeCallRecording(params: {
   const prompt = `Listen carefully to this recorded sales call and give sharp, honest, practical coaching.
 
 PRODUCT BEING SOLD:
-${params.playbook.productName} (AI Demo Line: ${params.playbook.demoNumber})
+${params.playbook.productName} (AI Demo Line: ${params.playbook.demoNumber || 'None'})
 ${params.playbook.details}
 
 CALLER / LEAD DETAILS:
 - Name: ${params.contact?.name || params.call.remoteName || 'Unknown'}
-- Practice: ${params.contact?.company || 'Unknown'}
+- Company / Practice: ${params.contact?.company || 'Unknown'}
 - Phone: ${params.call.remoteNumber}
 - Direction: ${params.call.direction}
 - Duration: ${params.call.durationSec}s
@@ -335,12 +411,11 @@ Return STRICT JSON:
   ],
   "nextTimeTips": ["2-4 actionable things to remember for future calls"],
   "suggestedFollowUp": "specific next step + short email/call angle",
-  "transcript": "compact speaker-labeled transcript (Rep / Dentist / AI Receptionist / Voicemail)"
+  "transcript": "compact speaker-labeled transcript (Rep / Prospect / AI Demo / Voicemail)"
 }`;
 
   const parsed = await callGeminiJson<Partial<CallAiReview>>({
-    systemInstruction:
-      'You are a candid, high-performing B2B dental SaaS sales coach. Analyze the real audio (tone, pacing, listening, confidence, objection handling, demo transition). Be specific and concise — never generic fluff.',
+    systemInstruction: `You are a candid, high-performing B2B SaaS sales coach specializing in ${params.playbook.productName}. Analyze the real audio (tone, pacing, listening, confidence, objection handling, demo transition). Be specific and concise — never generic fluff.`,
     parts: [
       { text: prompt },
       {
@@ -382,6 +457,7 @@ Return STRICT JSON:
 }
 
 export async function generateDailyDebrief(params: {
+  productId: ProductId;
   date: string;
   calls: CallRecord[];
   contacts: Contact[];
@@ -396,11 +472,11 @@ export async function generateDailyDebrief(params: {
     const rev = c.aiReview
       ? `Score ${c.aiReview.score}/10 (${c.aiReview.interestLevel}) | Summary: ${c.aiReview.summary} | Positives: ${c.aiReview.positives.join('; ')} | Negatives: ${c.aiReview.negatives.join('; ')} | Objections: ${c.aiReview.objections.map((o) => `${o.objection} -> ${o.betterResponse}`).join('; ')}`
       : `Status: ${c.status} | Disposition: ${c.disposition || 'None'} | Notes: ${c.notes || 'None'}`;
-    return `${i + 1}. ${contact?.name || c.remoteName || c.remoteNumber} (${contact?.company || 'Unknown Practice'}) [${c.direction}, ${c.durationSec}s] — ${rev}`;
+    return `${i + 1}. ${contact?.name || c.remoteName || c.remoteNumber} (${contact?.company || 'Unknown'}) [${c.direction}, ${c.durationSec}s] — ${rev}`;
   });
 
   if (lines.length === 0) {
-    throw new Error('No calls found for that date to learn from yet.');
+    throw new Error(`No calls found for ${params.playbook.productName} on that date to learn from yet.`);
   }
 
   const prompt = `Analyze all outbound/inbound sales calls from ${params.date} for ${params.playbook.productName} and extract concrete, compounding learnings so tomorrow's calls perform better.
@@ -424,13 +500,13 @@ Return STRICT JSON:
 }`;
 
   const parsed = await callGeminiJson<Partial<DailyDebrief>>({
-    systemInstruction:
-      'You are a sharp dental SaaS sales director running a daily end-of-day call debrief. Extract concrete, repeatable patterns from real call logs and reviews — zero fluff.',
+    systemInstruction: `You are a sharp B2B SaaS sales director running a daily end-of-day call debrief for ${params.playbook.productName}. Extract concrete, repeatable patterns from real call logs and reviews — zero fluff.`,
     parts: [{ text: prompt }],
     temperature: 0.25,
   });
 
   return {
+    productId: params.productId,
     date: params.date,
     totalCallsAnalyzed: params.calls.length,
     headline: String(parsed.headline || `Reviewed ${params.calls.length} calls from ${params.date}.`),

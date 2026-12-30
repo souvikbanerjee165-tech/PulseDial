@@ -3,37 +3,69 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Firestore, FieldValue } from '@google-cloud/firestore';
 import { config } from './config.js';
-import type { CallRecord, Contact, SalesPlaybook } from './types.js';
+import { detectUsTimeZone } from './timezones.js';
+import type { CallRecord, Contact, ProductConfig, ProductId, SalesPlaybook } from './types.js';
 
 export interface DataStore {
   mode: 'file' | 'firestore';
   init(): Promise<void>;
-  getPlaybook(): Promise<SalesPlaybook>;
-  savePlaybook(patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>): Promise<SalesPlaybook>;
-  listContacts(): Promise<Contact[]>;
+  getPlaybook(productId?: ProductId): Promise<SalesPlaybook>;
+  savePlaybook(
+    productId: ProductId,
+    patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>
+  ): Promise<SalesPlaybook>;
+  getAllProductConfigs(): Promise<Record<ProductId, ProductConfig>>;
+  saveProductConfig(productId: ProductId, patch: Partial<ProductConfig>): Promise<ProductConfig>;
+  listContacts(productId?: ProductId | 'all'): Promise<Contact[]>;
   getContact(id: string): Promise<Contact | null>;
-  findContactByPhone(phone: string): Promise<Contact | null>;
+  findContactByPhone(phone: string, productId?: ProductId): Promise<Contact | null>;
   createContact(input: Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>): Promise<Contact>;
   updateContact(id: string, patch: Partial<Omit<Contact, 'id' | 'createdAt'>>): Promise<Contact | null>;
   deleteContact(id: string): Promise<boolean>;
-  importContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]>;
+  importContacts(
+    items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>,
+    defaultProductId?: ProductId
+  ): Promise<Contact[]>;
   upsertQueueContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]>;
-  listCalls(limit?: number): Promise<CallRecord[]>;
+  listCalls(limit?: number, productId?: ProductId | 'all'): Promise<CallRecord[]>;
   getCall(id: string): Promise<CallRecord | null>;
   createCall(input: Omit<CallRecord, 'id' | 'createdAt'>): Promise<CallRecord>;
   updateCall(id: string, patch: Partial<Omit<CallRecord, 'id' | 'createdAt'>>): Promise<CallRecord | null>;
   deleteCall(id: string): Promise<boolean>;
-  clearCalls(): Promise<void>;
+  clearCalls(productId?: ProductId): Promise<void>;
 }
 
 interface FileSchema {
   contacts: Contact[];
   calls: CallRecord[];
   playbook?: SalesPlaybook;
+  playbooks?: Partial<Record<ProductId, SalesPlaybook>>;
+  productConfigs?: Partial<Record<ProductId, ProductConfig>>;
 }
 
-function defaultPlaybook(): SalesPlaybook {
+function normProduct(value?: string | null): ProductId {
+  return value === 'baydispatch' ? 'baydispatch' : 'enamelsoft';
+}
+
+function defaultPlaybook(productId: ProductId): SalesPlaybook {
+  if (productId === 'baydispatch') {
+    return {
+      productId: 'baydispatch',
+      productName: 'BayDispatch',
+      demoNumber: '',
+      details: [
+        'Product: BayDispatch — AI-powered dispatch, call intake, and scheduling assistant for service, towing, HVAC, plumbing, home-service, and logistics operators.',
+        'Core Pain Solved: Dispatchers miss urgent jobs while coordinating crews or handling peak call spikes — every unanswered ring goes straight to the next competitor on Google.',
+        'Key Benefits: Answers calls 24/7 in a natural voice, captures job details/location/urgency, triages emergencies, dispatches or books slots automatically, and keeps teams moving.',
+        'Tone: Direct, practical, operator-to-operator, zero buzzwords. Respect their time and keep openers under 20 seconds.',
+        'Common Objections: Already have a dispatcher (we cover overflow, nights, weekends & peak spikes), Too expensive (1-2 saved urgent jobs cover the monthly fee), Send info (offer concise follow-up email), Busy right now (book a quick 2-minute callback).',
+      ].join('\n'),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
   return {
+    productId: 'enamelsoft',
     productName: 'EnamelSoft Dental AI Receptionist',
     demoNumber: config.demoAiNumber || '+13343780005',
     details: [
@@ -46,6 +78,55 @@ function defaultPlaybook(): SalesPlaybook {
     ].join('\n'),
     updatedAt: new Date().toISOString(),
   };
+}
+
+function defaultProductConfig(productId: ProductId): ProductConfig {
+  const ts = new Date().toISOString();
+  if (productId === 'baydispatch') {
+    return {
+      productId: 'baydispatch',
+      displayName: 'BayDispatch',
+      accentColor: 'indigo',
+      rotationNumbers: [],
+      rotationMode: 'manual',
+      activeCallerId: config.telnyxCallerId || '',
+      lastRotatedIndex: 0,
+      demoBridgeEnabled: false,
+      demoAiNumber: '',
+      demoAiName: 'BayDispatch AI Demo',
+      updatedAt: ts,
+    };
+  }
+
+  return {
+    productId: 'enamelsoft',
+    displayName: 'EnamelSoft',
+    accentColor: 'emerald',
+    rotationNumbers: config.telnyxCallerId
+      ? [{ phoneNumber: config.telnyxCallerId, timeZone: detectUsTimeZone({ phone: config.telnyxCallerId }) || 'ET', label: 'Primary', enabled: true }]
+      : [],
+    rotationMode: 'manual',
+    activeCallerId: config.telnyxCallerId || '',
+    lastRotatedIndex: 0,
+    demoBridgeEnabled: true,
+    demoAiNumber: config.demoAiNumber || '+13343780005',
+    demoAiName: config.demoAiName || 'EnamelSoft AI Receptionist',
+    updatedAt: ts,
+  };
+}
+
+function sanitizeRotationNumbers(raw: ProductConfig['rotationNumbers'] | undefined): ProductConfig['rotationNumbers'] {
+  if (!Array.isArray(raw)) return [];
+  const validZones = new Set(['ET', 'CT', 'PT', 'ANY']);
+  return raw
+    .filter((slot) => slot && typeof slot.phoneNumber === 'string' && slot.phoneNumber.trim())
+    .slice(0, 5)
+    .map((slot) => ({
+      phoneNumber: slot.phoneNumber.trim(),
+      timeZone: (validZones.has(slot.timeZone) ? slot.timeZone : 'ANY') as ProductConfig['rotationNumbers'][number]['timeZone'],
+      label: typeof slot.label === 'string' ? slot.label.trim().slice(0, 32) || undefined : undefined,
+      enabled: slot.enabled !== false,
+    }));
 }
 
 function nowIso(): string {
@@ -70,11 +151,14 @@ function buildSeedData(): FileSchema {
     contacts: [
       {
         id: 'seed-contact-1',
+        productId: 'enamelsoft',
         name: 'Maya Patel',
         phone: '+14155550142',
-        company: 'Northstar Solar',
-        email: 'maya@northstarsolar.example',
-        tags: ['Hot Lead', 'Solar'],
+        company: 'Northstar Dental',
+        email: 'maya@northstardental.example',
+        city: 'San Francisco, CA',
+        timeZone: 'PT',
+        tags: ['Hot Lead', 'Dental'],
         notes: 'Requested a callback after Thursday demo.',
         favorite: true,
         createdAt: new Date(now - 72 * hour).toISOString(),
@@ -82,11 +166,14 @@ function buildSeedData(): FileSchema {
       },
       {
         id: 'seed-contact-2',
+        productId: 'baydispatch',
         name: 'David Morales',
         phone: '+13125550188',
         company: 'Harbor Logistics',
         email: 'dmorales@harborlogistics.example',
-        tags: ['Follow Up'],
+        city: 'Chicago, IL',
+        timeZone: 'CT',
+        tags: ['Follow Up', 'Dispatch'],
         notes: 'Best reached between 10am and 2pm CT.',
         favorite: true,
         createdAt: new Date(now - 48 * hour).toISOString(),
@@ -94,10 +181,13 @@ function buildSeedData(): FileSchema {
       },
       {
         id: 'seed-contact-3',
+        productId: 'enamelsoft',
         name: 'Rachel Kim',
         phone: '+16465550195',
         company: 'Brightleaf Dental',
         email: 'rachel@brightleaf.example',
+        city: 'New York, NY',
+        timeZone: 'ET',
         tags: ['New Lead'],
         notes: 'Inbound website inquiry for multi-location plan.',
         favorite: false,
@@ -108,6 +198,7 @@ function buildSeedData(): FileSchema {
     calls: [
       {
         id: 'seed-call-1',
+        productId: 'enamelsoft',
         direction: 'outbound',
         status: 'completed',
         remoteNumber: '+14155550142',
@@ -123,6 +214,7 @@ function buildSeedData(): FileSchema {
       },
       {
         id: 'seed-call-2',
+        productId: 'enamelsoft',
         direction: 'inbound',
         status: 'missed',
         remoteNumber: '+16465550195',
@@ -136,6 +228,7 @@ function buildSeedData(): FileSchema {
       },
       {
         id: 'seed-call-3',
+        productId: 'baydispatch',
         direction: 'outbound',
         status: 'completed',
         remoteNumber: '+13125550188',
@@ -145,11 +238,19 @@ function buildSeedData(): FileSchema {
         endedAt: new Date(now - 26 * hour + 92_000).toISOString(),
         durationSec: 92,
         disposition: 'Voicemail',
-        notes: 'Left short voicemail referencing fleet quote.',
+        notes: 'Left short voicemail referencing fleet dispatch quote.',
         isDemo: true,
         createdAt: new Date(now - 26 * hour).toISOString(),
       },
     ],
+    playbooks: {
+      enamelsoft: defaultPlaybook('enamelsoft'),
+      baydispatch: defaultPlaybook('baydispatch'),
+    },
+    productConfigs: {
+      enamelsoft: defaultProductConfig('enamelsoft'),
+      baydispatch: defaultProductConfig('baydispatch'),
+    },
   };
 }
 
@@ -169,36 +270,125 @@ class LocalFileStore implements DataStore {
     try {
       const raw = await fs.readFile(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<FileSchema>;
-      this.data = {
-        contacts: Array.isArray(parsed.contacts) ? parsed.contacts : [],
-        calls: Array.isArray(parsed.calls) ? parsed.calls : [],
-        playbook: parsed.playbook || defaultPlaybook(),
+      let mutated = false;
+
+      const contacts: Contact[] = (Array.isArray(parsed.contacts) ? parsed.contacts : []).map((c) => {
+        const next: Contact = { ...c, productId: normProduct(c.productId) };
+        if (!c.productId) mutated = true;
+        if (!next.timeZone) {
+          const detected = detectUsTimeZone({ phone: next.phone, city: next.city });
+          if (detected) {
+            next.timeZone = detected;
+            mutated = true;
+          }
+        }
+        return next;
+      });
+
+      const calls: CallRecord[] = (Array.isArray(parsed.calls) ? parsed.calls : []).map((c) => {
+        if (!c.productId) mutated = true;
+        return { ...c, productId: normProduct(c.productId) };
+      });
+
+      const playbooks: Record<ProductId, SalesPlaybook> = {
+        enamelsoft:
+          parsed.playbooks?.enamelsoft ||
+          (parsed.playbook ? { ...parsed.playbook, productId: 'enamelsoft' } : defaultPlaybook('enamelsoft')),
+        baydispatch: parsed.playbooks?.baydispatch || defaultPlaybook('baydispatch'),
       };
+      if (!parsed.playbooks?.enamelsoft || !parsed.playbooks?.baydispatch) mutated = true;
+
+      const productConfigs: Record<ProductId, ProductConfig> = {
+        enamelsoft: {
+          ...defaultProductConfig('enamelsoft'),
+          ...(parsed.productConfigs?.enamelsoft || {}),
+          productId: 'enamelsoft',
+          displayName: 'EnamelSoft',
+          accentColor: 'emerald',
+        },
+        baydispatch: {
+          ...defaultProductConfig('baydispatch'),
+          ...(parsed.productConfigs?.baydispatch || {}),
+          productId: 'baydispatch',
+          displayName: 'BayDispatch',
+          accentColor: 'indigo',
+        },
+      };
+      if (!parsed.productConfigs?.enamelsoft || !parsed.productConfigs?.baydispatch) mutated = true;
+
+      this.data = { contacts, calls, playbooks, productConfigs };
+      if (mutated) {
+        await this.persist();
+      }
     } catch {
-      this.data = { ...buildSeedData(), playbook: defaultPlaybook() };
+      this.data = buildSeedData();
       await this.persist();
     }
   }
 
-  async getPlaybook(): Promise<SalesPlaybook> {
-    if (!this.data.playbook) {
-      this.data.playbook = defaultPlaybook();
+  async getPlaybook(productId: ProductId = 'enamelsoft'): Promise<SalesPlaybook> {
+    const pid = normProduct(productId);
+    if (!this.data.playbooks) this.data.playbooks = {};
+    if (!this.data.playbooks[pid]) {
+      this.data.playbooks[pid] = defaultPlaybook(pid);
       await this.persist();
     }
-    return this.data.playbook;
+    return this.data.playbooks[pid]!;
   }
 
   async savePlaybook(
+    productId: ProductId,
     patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>
   ): Promise<SalesPlaybook> {
-    const current = await this.getPlaybook();
-    this.data.playbook = {
+    const pid = normProduct(productId);
+    const current = await this.getPlaybook(pid);
+    const updated: SalesPlaybook = {
       ...current,
       ...patch,
+      productId: pid,
       updatedAt: nowIso(),
     };
+    if (!this.data.playbooks) this.data.playbooks = {};
+    this.data.playbooks[pid] = updated;
     await this.persist();
-    return this.data.playbook;
+    return updated;
+  }
+
+  async getAllProductConfigs(): Promise<Record<ProductId, ProductConfig>> {
+    if (!this.data.productConfigs) this.data.productConfigs = {};
+    let changed = false;
+    for (const pid of ['enamelsoft', 'baydispatch'] as ProductId[]) {
+      if (!this.data.productConfigs[pid]) {
+        this.data.productConfigs[pid] = defaultProductConfig(pid);
+        changed = true;
+      }
+    }
+    if (changed) await this.persist();
+    return {
+      enamelsoft: this.data.productConfigs.enamelsoft!,
+      baydispatch: this.data.productConfigs.baydispatch!,
+    };
+  }
+
+  async saveProductConfig(productId: ProductId, patch: Partial<ProductConfig>): Promise<ProductConfig> {
+    const pid = normProduct(productId);
+    const all = await this.getAllProductConfigs();
+    const current = all[pid];
+    const updated: ProductConfig = {
+      ...current,
+      ...patch,
+      productId: pid,
+      displayName: current.displayName,
+      accentColor: current.accentColor,
+      rotationNumbers:
+        patch.rotationNumbers !== undefined
+          ? sanitizeRotationNumbers(patch.rotationNumbers)
+          : current.rotationNumbers,
+      updatedAt: nowIso(),
+    };
+    this.data.productConfigs![pid] = updated;
+    await this.persist();
+    return updated;
   }
 
   private persist(): Promise<void> {
@@ -211,8 +401,12 @@ class LocalFileStore implements DataStore {
     return this.writeChain;
   }
 
-  async listContacts(): Promise<Contact[]> {
-    return [...this.data.contacts].sort((a, b) => {
+  async listContacts(productId: ProductId | 'all' = 'all'): Promise<Contact[]> {
+    const list =
+      productId === 'all'
+        ? [...this.data.contacts]
+        : this.data.contacts.filter((c) => normProduct(c.productId) === productId);
+    return list.sort((a, b) => {
       if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
@@ -222,17 +416,26 @@ class LocalFileStore implements DataStore {
     return this.data.contacts.find((c) => c.id === id) || null;
   }
 
-  async findContactByPhone(phone: string): Promise<Contact | null> {
+  async findContactByPhone(phone: string, productId?: ProductId): Promise<Contact | null> {
     const key = normalizePhoneKey(phone);
     if (!key) return null;
+    if (productId) {
+      const exact = this.data.contacts.find(
+        (c) => normProduct(c.productId) === productId && normalizePhoneKey(c.phone) === key
+      );
+      if (exact) return exact;
+    }
     return this.data.contacts.find((c) => normalizePhoneKey(c.phone) === key) || null;
   }
 
   async createContact(input: Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>): Promise<Contact> {
     const ts = nowIso();
+    const productId = normProduct(input.productId);
     const contact: Contact = {
       ...input,
       id: createId(),
+      productId,
+      timeZone: input.timeZone || detectUsTimeZone({ phone: input.phone, city: input.city }),
       tags: Array.isArray(input.tags) ? input.tags : [],
       favorite: Boolean(input.favorite),
       createdAt: ts,
@@ -246,10 +449,15 @@ class LocalFileStore implements DataStore {
   async updateContact(id: string, patch: Partial<Omit<Contact, 'id' | 'createdAt'>>): Promise<Contact | null> {
     const idx = this.data.contacts.findIndex((c) => c.id === id);
     if (idx === -1) return null;
+    const prev = this.data.contacts[idx];
+    const nextPhone = patch.phone ?? prev.phone;
+    const nextCity = patch.city ?? prev.city;
     const updated: Contact = {
-      ...this.data.contacts[idx],
+      ...prev,
       ...patch,
       id,
+      productId: patch.productId ? normProduct(patch.productId) : normProduct(prev.productId),
+      timeZone: patch.timeZone ?? prev.timeZone ?? detectUsTimeZone({ phone: nextPhone, city: nextCity }),
       updatedAt: nowIso(),
     };
     this.data.contacts[idx] = updated;
@@ -265,23 +473,32 @@ class LocalFileStore implements DataStore {
     return true;
   }
 
-  async importContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]> {
-    const existingKeys = new Set(this.data.contacts.map((c) => normalizePhoneKey(c.phone)));
+  async importContacts(
+    items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>,
+    defaultProductId: ProductId = 'enamelsoft'
+  ): Promise<Contact[]> {
+    const existingKeys = new Set(
+      this.data.contacts.map((c) => `${normProduct(c.productId)}::${normalizePhoneKey(c.phone)}`)
+    );
     const added: Contact[] = [];
     const ts = nowIso();
     for (const item of items) {
       const phone = item.phone?.trim();
       const name = item.name?.trim();
       if (!phone || !name) continue;
-      const key = normalizePhoneKey(phone);
+      const productId = normProduct(item.productId || defaultProductId);
+      const key = `${productId}::${normalizePhoneKey(phone)}`;
       if (existingKeys.has(key)) continue;
       existingKeys.add(key);
       const contact: Contact = {
         id: createId(),
+        productId,
         name,
         phone,
         company: item.company?.trim() || undefined,
         email: item.email?.trim() || undefined,
+        city: item.city?.trim() || undefined,
+        timeZone: item.timeZone || detectUsTimeZone({ phone, city: item.city }),
         tags: Array.isArray(item.tags) ? item.tags.filter(Boolean) : [],
         notes: item.notes?.trim() || undefined,
         favorite: Boolean(item.favorite),
@@ -298,26 +515,33 @@ class LocalFileStore implements DataStore {
   async upsertQueueContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]> {
     const ts = nowIso();
     const touched: Contact[] = [];
-    let order = 1;
+    const orderByProduct: Record<ProductId, number> = { enamelsoft: 1, baydispatch: 1 };
 
     for (const item of items) {
       const phone = item.phone?.trim();
       const name = item.name?.trim();
       if (!phone || !name) continue;
+      const productId = normProduct(item.productId);
       const key = normalizePhoneKey(phone);
-      const existingIdx = this.data.contacts.findIndex((c) => normalizePhoneKey(c.phone) === key);
+      const existingIdx = this.data.contacts.findIndex(
+        (c) => normProduct(c.productId) === productId && normalizePhoneKey(c.phone) === key
+      );
+      const timeZone = item.timeZone || detectUsTimeZone({ phone, city: item.city });
+      const nextOrder = orderByProduct[productId]++;
 
       if (existingIdx >= 0) {
         const prev = this.data.contacts[existingIdx];
         const mergedTags = Array.from(new Set([...(prev.tags || []), ...(item.tags || [])]));
         const updated: Contact = {
           ...prev,
+          productId,
           name: prev.name || name,
           company: item.company || prev.company,
           email: item.email || prev.email,
           city: item.city || prev.city,
+          timeZone: timeZone || prev.timeZone,
           priority: item.priority || prev.priority || 'medium',
-          queueOrder: order++,
+          queueOrder: nextOrder,
           queueBatchDate: item.queueBatchDate || prev.queueBatchDate,
           queueBatchName: item.queueBatchName || prev.queueBatchName,
           queueStatus: prev.queueStatus === 'booked' ? 'booked' : 'pending',
@@ -331,13 +555,15 @@ class LocalFileStore implements DataStore {
       } else {
         const created: Contact = {
           id: createId(),
+          productId,
           name,
           phone,
           company: item.company,
           email: item.email,
           city: item.city,
+          timeZone,
           priority: item.priority || 'medium',
-          queueOrder: order++,
+          queueOrder: nextOrder,
           queueBatchDate: item.queueBatchDate,
           queueBatchName: item.queueBatchName,
           queueStatus: 'pending',
@@ -357,8 +583,12 @@ class LocalFileStore implements DataStore {
     return touched;
   }
 
-  async listCalls(limit = 200): Promise<CallRecord[]> {
-    return [...this.data.calls]
+  async listCalls(limit = 200, productId: ProductId | 'all' = 'all'): Promise<CallRecord[]> {
+    const list =
+      productId === 'all'
+        ? [...this.data.calls]
+        : this.data.calls.filter((c) => normProduct(c.productId) === productId);
+    return list
       .sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime())
       .slice(0, limit);
   }
@@ -371,11 +601,12 @@ class LocalFileStore implements DataStore {
     const record: CallRecord = {
       ...input,
       id: createId(),
+      productId: normProduct(input.productId),
       createdAt: nowIso(),
     };
     this.data.calls.unshift(record);
-    if (this.data.calls.length > 1000) {
-      this.data.calls = this.data.calls.slice(0, 1000);
+    if (this.data.calls.length > 2000) {
+      this.data.calls = this.data.calls.slice(0, 2000);
     }
     await this.persist();
     return record;
@@ -388,6 +619,7 @@ class LocalFileStore implements DataStore {
       ...this.data.calls[idx],
       ...patch,
       id,
+      productId: patch.productId ? normProduct(patch.productId) : normProduct(this.data.calls[idx].productId),
     };
     this.data.calls[idx] = updated;
     await this.persist();
@@ -402,8 +634,12 @@ class LocalFileStore implements DataStore {
     return true;
   }
 
-  async clearCalls(): Promise<void> {
-    this.data.calls = [];
+  async clearCalls(productId?: ProductId): Promise<void> {
+    if (productId) {
+      this.data.calls = this.data.calls.filter((c) => normProduct(c.productId) !== productId);
+    } else {
+      this.data.calls = [];
+    }
     await this.persist();
   }
 }
@@ -423,30 +659,73 @@ class FirestoreStore implements DataStore {
   }
 
   async init(): Promise<void> {
-    // Lightweight connectivity check; collections are created on first write.
     await this.db.collection(this.contactsCol).limit(1).get();
   }
 
-  async getPlaybook(): Promise<SalesPlaybook> {
-    const doc = await this.db.collection(this.metaCol).doc('playbook').get();
-    if (doc.exists) return doc.data() as SalesPlaybook;
-    const pb = defaultPlaybook();
-    await this.db.collection(this.metaCol).doc('playbook').set(pb);
+  async getPlaybook(productId: ProductId = 'enamelsoft'): Promise<SalesPlaybook> {
+    const pid = normProduct(productId);
+    const docId = pid === 'enamelsoft' ? 'playbook' : `playbook_${pid}`;
+    const doc = await this.db.collection(this.metaCol).doc(docId).get();
+    if (doc.exists) return { ...(doc.data() as SalesPlaybook), productId: pid };
+    const pb = defaultPlaybook(pid);
+    await this.db.collection(this.metaCol).doc(docId).set(pb);
     return pb;
   }
 
   async savePlaybook(
+    productId: ProductId,
     patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>
   ): Promise<SalesPlaybook> {
-    const current = await this.getPlaybook();
-    const updated: SalesPlaybook = { ...current, ...patch, updatedAt: nowIso() };
-    await this.db.collection(this.metaCol).doc('playbook').set(updated);
+    const pid = normProduct(productId);
+    const docId = pid === 'enamelsoft' ? 'playbook' : `playbook_${pid}`;
+    const current = await this.getPlaybook(pid);
+    const updated: SalesPlaybook = { ...current, ...patch, productId: pid, updatedAt: nowIso() };
+    await this.db.collection(this.metaCol).doc(docId).set(updated);
     return updated;
   }
 
-  async listContacts(): Promise<Contact[]> {
+  async getAllProductConfigs(): Promise<Record<ProductId, ProductConfig>> {
+    const out = {} as Record<ProductId, ProductConfig>;
+    for (const pid of ['enamelsoft', 'baydispatch'] as ProductId[]) {
+      const doc = await this.db.collection(this.metaCol).doc(`product_config_${pid}`).get();
+      if (doc.exists) {
+        out[pid] = { ...defaultProductConfig(pid), ...(doc.data() as Partial<ProductConfig>), productId: pid };
+      } else {
+        out[pid] = defaultProductConfig(pid);
+        await this.db.collection(this.metaCol).doc(`product_config_${pid}`).set(out[pid]);
+      }
+    }
+    return out;
+  }
+
+  async saveProductConfig(productId: ProductId, patch: Partial<ProductConfig>): Promise<ProductConfig> {
+    const pid = normProduct(productId);
+    const all = await this.getAllProductConfigs();
+    const current = all[pid];
+    const updated: ProductConfig = {
+      ...current,
+      ...patch,
+      productId: pid,
+      displayName: current.displayName,
+      accentColor: current.accentColor,
+      rotationNumbers:
+        patch.rotationNumbers !== undefined
+          ? sanitizeRotationNumbers(patch.rotationNumbers)
+          : current.rotationNumbers,
+      updatedAt: nowIso(),
+    };
+    await this.db.collection(this.metaCol).doc(`product_config_${pid}`).set(updated);
+    return updated;
+  }
+
+  async listContacts(productId: ProductId | 'all' = 'all'): Promise<Contact[]> {
     const snap = await this.db.collection(this.contactsCol).get();
-    const list = snap.docs.map((doc) => doc.data() as Contact);
+    const list = snap.docs
+      .map((doc) => {
+        const c = doc.data() as Contact;
+        return { ...c, productId: normProduct(c.productId) };
+      })
+      .filter((c) => productId === 'all' || c.productId === productId);
     return list.sort((a, b) => {
       if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
       return a.name.localeCompare(b.name);
@@ -455,13 +734,19 @@ class FirestoreStore implements DataStore {
 
   async getContact(id: string): Promise<Contact | null> {
     const doc = await this.db.collection(this.contactsCol).doc(id).get();
-    return doc.exists ? (doc.data() as Contact) : null;
+    if (!doc.exists) return null;
+    const c = doc.data() as Contact;
+    return { ...c, productId: normProduct(c.productId) };
   }
 
-  async findContactByPhone(phone: string): Promise<Contact | null> {
+  async findContactByPhone(phone: string, productId?: ProductId): Promise<Contact | null> {
     const key = normalizePhoneKey(phone);
     if (!key) return null;
-    const all = await this.listContacts();
+    const all = await this.listContacts('all');
+    if (productId) {
+      const exact = all.find((c) => c.productId === productId && normalizePhoneKey(c.phone) === key);
+      if (exact) return exact;
+    }
     return all.find((c) => normalizePhoneKey(c.phone) === key) || null;
   }
 
@@ -470,6 +755,8 @@ class FirestoreStore implements DataStore {
     const contact: Contact = {
       ...input,
       id: createId(),
+      productId: normProduct(input.productId),
+      timeZone: input.timeZone || detectUsTimeZone({ phone: input.phone, city: input.city }),
       tags: Array.isArray(input.tags) ? input.tags : [],
       favorite: Boolean(input.favorite),
       createdAt: ts,
@@ -483,10 +770,13 @@ class FirestoreStore implements DataStore {
     const ref = this.db.collection(this.contactsCol).doc(id);
     const existing = await ref.get();
     if (!existing.exists) return null;
+    const prev = existing.data() as Contact;
     const updated: Contact = {
-      ...(existing.data() as Contact),
+      ...prev,
       ...patch,
       id,
+      productId: patch.productId ? normProduct(patch.productId) : normProduct(prev.productId),
+      timeZone: patch.timeZone ?? prev.timeZone ?? detectUsTimeZone({ phone: patch.phone ?? prev.phone, city: patch.city ?? prev.city }),
       updatedAt: nowIso(),
     };
     await ref.set(updated);
@@ -501,9 +791,12 @@ class FirestoreStore implements DataStore {
     return true;
   }
 
-  async importContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]> {
-    const existing = await this.listContacts();
-    const keys = new Set(existing.map((c) => normalizePhoneKey(c.phone)));
+  async importContacts(
+    items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>,
+    defaultProductId: ProductId = 'enamelsoft'
+  ): Promise<Contact[]> {
+    const existing = await this.listContacts('all');
+    const keys = new Set(existing.map((c) => `${normProduct(c.productId)}::${normalizePhoneKey(c.phone)}`));
     const added: Contact[] = [];
     const ts = nowIso();
     const batch = this.db.batch();
@@ -512,15 +805,19 @@ class FirestoreStore implements DataStore {
       const phone = item.phone?.trim();
       const name = item.name?.trim();
       if (!phone || !name) continue;
-      const key = normalizePhoneKey(phone);
+      const productId = normProduct(item.productId || defaultProductId);
+      const key = `${productId}::${normalizePhoneKey(phone)}`;
       if (keys.has(key)) continue;
       keys.add(key);
       const contact: Contact = {
         id: createId(),
+        productId,
         name,
         phone,
         company: item.company?.trim() || undefined,
         email: item.email?.trim() || undefined,
+        city: item.city?.trim() || undefined,
+        timeZone: item.timeZone || detectUsTimeZone({ phone, city: item.city }),
         tags: Array.isArray(item.tags) ? item.tags.filter(Boolean) : [],
         notes: item.notes?.trim() || undefined,
         favorite: Boolean(item.favorite),
@@ -536,28 +833,34 @@ class FirestoreStore implements DataStore {
   }
 
   async upsertQueueContacts(items: Array<Omit<Contact, 'id' | 'createdAt' | 'updatedAt'>>): Promise<Contact[]> {
-    const existing = await this.listContacts();
-    const byKey = new Map(existing.map((c) => [normalizePhoneKey(c.phone), c]));
+    const existing = await this.listContacts('all');
+    const byKey = new Map(existing.map((c) => [`${normProduct(c.productId)}::${normalizePhoneKey(c.phone)}`, c]));
     const ts = nowIso();
     const touched: Contact[] = [];
     const batch = this.db.batch();
-    let order = 1;
+    const orderByProduct: Record<ProductId, number> = { enamelsoft: 1, baydispatch: 1 };
 
     for (const item of items) {
       const phone = item.phone?.trim();
       const name = item.name?.trim();
       if (!phone || !name) continue;
-      const key = normalizePhoneKey(phone);
+      const productId = normProduct(item.productId);
+      const key = `${productId}::${normalizePhoneKey(phone)}`;
       const prev = byKey.get(key);
+      const timeZone = item.timeZone || detectUsTimeZone({ phone, city: item.city });
+      const nextOrder = orderByProduct[productId]++;
+
       if (prev) {
         const updated: Contact = {
           ...prev,
+          productId,
           name: prev.name || name,
           company: item.company || prev.company,
           email: item.email || prev.email,
           city: item.city || prev.city,
+          timeZone: timeZone || prev.timeZone,
           priority: item.priority || prev.priority || 'medium',
-          queueOrder: order++,
+          queueOrder: nextOrder,
           queueBatchDate: item.queueBatchDate || prev.queueBatchDate,
           queueBatchName: item.queueBatchName || prev.queueBatchName,
           queueStatus: prev.queueStatus === 'booked' ? 'booked' : 'pending',
@@ -572,13 +875,15 @@ class FirestoreStore implements DataStore {
       } else {
         const created: Contact = {
           id: createId(),
+          productId,
           name,
           phone,
           company: item.company,
           email: item.email,
           city: item.city,
+          timeZone,
           priority: item.priority || 'medium',
-          queueOrder: order++,
+          queueOrder: nextOrder,
           queueBatchDate: item.queueBatchDate,
           queueBatchName: item.queueBatchName,
           queueStatus: 'pending',
@@ -599,24 +904,33 @@ class FirestoreStore implements DataStore {
     return touched;
   }
 
-  async listCalls(limit = 200): Promise<CallRecord[]> {
+  async listCalls(limit = 200, productId: ProductId | 'all' = 'all'): Promise<CallRecord[]> {
     const snap = await this.db
       .collection(this.callsCol)
       .orderBy('startedAt', 'desc')
-      .limit(limit)
+      .limit(productId === 'all' ? limit : Math.min(1000, limit * 3))
       .get();
-    return snap.docs.map((doc) => doc.data() as CallRecord);
+    const list = snap.docs
+      .map((doc) => {
+        const c = doc.data() as CallRecord;
+        return { ...c, productId: normProduct(c.productId) };
+      })
+      .filter((c) => productId === 'all' || c.productId === productId);
+    return list.slice(0, limit);
   }
 
   async getCall(id: string): Promise<CallRecord | null> {
     const doc = await this.db.collection(this.callsCol).doc(id).get();
-    return doc.exists ? (doc.data() as CallRecord) : null;
+    if (!doc.exists) return null;
+    const c = doc.data() as CallRecord;
+    return { ...c, productId: normProduct(c.productId) };
   }
 
   async createCall(input: Omit<CallRecord, 'id' | 'createdAt'>): Promise<CallRecord> {
     const record: CallRecord = {
       ...input,
       id: createId(),
+      productId: normProduct(input.productId),
       createdAt: nowIso(),
     };
     await this.db.collection(this.callsCol).doc(record.id).set(record);
@@ -627,10 +941,12 @@ class FirestoreStore implements DataStore {
     const ref = this.db.collection(this.callsCol).doc(id);
     const existing = await ref.get();
     if (!existing.exists) return null;
+    const prev = existing.data() as CallRecord;
     const updated: CallRecord = {
-      ...(existing.data() as CallRecord),
+      ...prev,
       ...patch,
       id,
+      productId: patch.productId ? normProduct(patch.productId) : normProduct(prev.productId),
     };
     const firestorePatch: Record<string, unknown> = { ...patch };
     for (const [k, v] of Object.entries(firestorePatch)) {
@@ -651,11 +967,14 @@ class FirestoreStore implements DataStore {
     return true;
   }
 
-  async clearCalls(): Promise<void> {
+  async clearCalls(productId?: ProductId): Promise<void> {
     const snap = await this.db.collection(this.callsCol).get();
     const batch = this.db.batch();
     for (const doc of snap.docs) {
-      batch.delete(doc.ref);
+      const c = doc.data() as CallRecord;
+      if (!productId || normProduct(c.productId) === productId) {
+        batch.delete(doc.ref);
+      }
     }
     await batch.commit();
   }

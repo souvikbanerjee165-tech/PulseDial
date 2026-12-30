@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { X, Sparkles, RefreshCw, Bot, MessageSquareQuote, HelpCircle } from 'lucide-react';
 import { api } from '../lib/api';
-import type { CallScript, Contact } from '../types';
+import type { CallScript, Contact, ProductId } from '../types';
 
 interface TeleprompterSheetProps {
   open: boolean;
+  productId: ProductId;
   contact?: Partial<Contact> | null;
   phone?: string;
   name?: string;
@@ -14,6 +15,7 @@ interface TeleprompterSheetProps {
 
 export function TeleprompterSheet({
   open,
+  productId,
   contact,
   phone,
   name,
@@ -35,6 +37,7 @@ export function TeleprompterSheet({
     setError('');
     try {
       const res = await api.generateScript({
+        productId,
         contactId: contact?.id,
         phone: contact?.phone || phone,
         name: contact?.name || name,
@@ -63,7 +66,7 @@ export function TeleprompterSheet({
       void loadScript(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, contact?.id, phone]);
+  }, [open, productId, contact?.id, phone]);
 
   if (!open) return null;
 

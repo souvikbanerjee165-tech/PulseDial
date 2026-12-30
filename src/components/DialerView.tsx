@@ -12,16 +12,19 @@ import {
   Bot,
   Mail,
   Share2,
+  RefreshCw,
+  Clock,
 } from 'lucide-react';
 import { playDtmfTone } from '../lib/audio';
 import { buildDemoEmailHref, shareDemoNumber } from '../lib/demoShare';
+import { detectUsTimeZone, getUsClockTimes } from '../lib/usTimezones';
 import {
   cleanDialInput,
   findContactByNumber,
   formatPhoneDisplay,
   getInitials,
 } from '../lib/phone';
-import type { ConnectionStatus, Contact } from '../types';
+import type { ConnectionStatus, Contact, ProductId, RotationMode, RotationNumberSlot } from '../types';
 
 const KEYPAD_KEYS: Array<{ digit: string; letters: string }> = [
   { digit: '1', letters: '' },
@@ -39,10 +42,14 @@ const KEYPAD_KEYS: Array<{ digit: string; letters: string }> = [
 ];
 
 interface DialerViewProps {
+  activeProduct: ProductId;
+  productLabel: string;
   dialNumber: string;
   setDialNumber: (val: string) => void;
   contacts: Contact[];
   callerId: string;
+  rotationNumbers: RotationNumberSlot[];
+  rotationMode: RotationMode;
   availableNumbers: Array<{ phoneNumber: string; connectionName?: string }>;
   demoAiNumber: string;
   connectionStatus: ConnectionStatus;
@@ -52,19 +59,24 @@ interface DialerViewProps {
   demoBridgeEnabled: boolean;
   demoAiName: string;
   onSelectCallerId: (phone: string) => void;
+  onRotateNext: () => void;
   onToggleAutoRecord: () => void;
   onToggleDemoBridge: () => void;
-  onCall: (number: string, name?: string) => void;
+  onCall: (number: string, name?: string, city?: string) => void;
   onSimulateIncoming: () => void;
   onAddContact: (phone: string) => void;
   onOpenSettings: () => void;
 }
 
 export function DialerView({
+  activeProduct,
+  productLabel,
   dialNumber,
   setDialNumber,
   contacts,
   callerId,
+  rotationNumbers,
+  rotationMode,
   availableNumbers,
   demoAiNumber,
   connectionStatus,
@@ -74,6 +86,7 @@ export function DialerView({
   demoBridgeEnabled,
   demoAiName,
   onSelectCallerId,
+  onRotateNext,
   onToggleAutoRecord,
   onToggleDemoBridge,
   onCall,
@@ -85,10 +98,46 @@ export function DialerView({
   const longPressRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
   const [copiedCaller, setCopiedCaller] = useState(false);
+  const [clocks, setClocks] = useState(() => getUsClockTimes());
+  const isBay = activeProduct === 'baydispatch';
+
+  useEffect(() => {
+    const id = window.setInterval(() => setClocks(getUsClockTimes()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const enabledPool = useMemo(
+    () => rotationNumbers.filter((n) => n.enabled && n.phoneNumber.trim()),
+    [rotationNumbers]
+  );
+
+  const dropdownOptions = useMemo(() => {
+    if (enabledPool.length > 0) {
+      return enabledPool.map((slot) => ({
+        phoneNumber: slot.phoneNumber,
+        tag: `${slot.timeZone}${slot.label ? ` · ${slot.label}` : ''}`,
+      }));
+    }
+    return availableNumbers.map((n) => {
+      const isAiDemo =
+        Boolean(demoAiNumber) &&
+        n.phoneNumber.replace(/\D/g, '').slice(-10) ===
+          demoAiNumber.replace(/\D/g, '').slice(-10);
+      return {
+        phoneNumber: n.phoneNumber,
+        tag: isAiDemo ? 'AI Demo' : '',
+      };
+    });
+  }, [availableNumbers, demoAiNumber, enabledPool]);
 
   const matchedContact = useMemo(
     () => (dialNumber ? findContactByNumber(contacts, dialNumber) : undefined),
     [contacts, dialNumber]
+  );
+
+  const detectedTz = useMemo(
+    () => matchedContact?.timeZone || detectUsTimeZone({ phone: dialNumber, city: matchedContact?.city }),
+    [dialNumber, matchedContact?.city, matchedContact?.timeZone]
   );
 
   const suggestions = useMemo(() => {
@@ -110,7 +159,7 @@ export function DialerView({
 
   const handleDialSubmit = () => {
     if (!dialNumber.trim()) return;
-    onCall(dialNumber.trim(), matchedContact?.name);
+    onCall(dialNumber.trim(), matchedContact?.name, matchedContact?.city);
   };
 
   // Support desktop keyboard dialing when focus is not inside another form input
@@ -221,30 +270,72 @@ export function DialerView({
   return (
     <div className="h-full flex flex-col lg:flex-row lg:items-start lg:justify-center gap-6 px-4 pt-3 pb-6 sm:px-6 lg:py-8 max-w-5xl mx-auto w-full">
       {/* Main Keypad Card */}
-      <div className="w-full max-w-[380px] mx-auto lg:mx-0 flex flex-col flex-1 lg:flex-none justify-between lg:surface-card lg:rounded-3xl lg:p-6 lg:shadow-sm">
+      <div
+        className={`w-full max-w-[390px] mx-auto lg:mx-0 flex flex-col flex-1 lg:flex-none justify-between lg:surface-card lg:rounded-3xl lg:p-6 lg:shadow-sm lg:border-t-4 ${
+          isBay ? 'lg:border-t-indigo-500' : 'lg:border-t-emerald-500'
+        }`}
+      >
+        {/* Active Product Banner + Live US Time Zone Clocks */}
+        <div className="mb-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                isBay
+                  ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${isBay ? 'bg-indigo-500' : 'bg-emerald-500'}`}
+              />
+              {productLabel} Dialer
+            </span>
+            <span className="text-[10px] font-medium text-[var(--text-muted)]">
+              {rotationMode === 'timezone_match'
+                ? 'Auto TZ Rotate'
+                : rotationMode === 'round_robin'
+                ? 'Auto Round-Robin'
+                : 'Manual Line'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {clocks.map((clk) => (
+              <div
+                key={clk.zone}
+                className="flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-subtle)] text-[10px] font-mono"
+                title={`${clk.label} Time (${clk.isBusinessHours ? 'Business hours' : 'Outside 9–5:30'})`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    clk.isBusinessHours ? 'bg-emerald-500' : 'bg-slate-400/70'
+                  }`}
+                />
+                <span className="font-semibold text-[var(--text-primary)]">{clk.zone}</span>
+                <span className="text-[var(--text-muted)] truncate">{clk.timeText}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Caller ID Selector + Connection Status Row */}
         <div className="flex items-center justify-between gap-2 mb-3">
           {statusPill()}
           <div className="inline-flex items-center gap-1 min-w-0">
-            {availableNumbers.length > 1 ? (
+            {dropdownOptions.length > 0 ? (
               <select
                 value={callerId}
                 onChange={(e) => onSelectCallerId(e.target.value)}
                 aria-label="Outbound Caller ID"
                 title="Switch your active Telnyx Caller ID number"
-                className="px-2.5 py-1 rounded-full text-xs font-mono text-[var(--text-secondary)] bg-[var(--bg-subtle)] border border-transparent hover:border-[var(--border-subtle)] focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer max-w-[185px]"
+                className="px-2.5 py-1 rounded-full text-xs font-mono text-[var(--text-secondary)] bg-[var(--bg-subtle)] border border-transparent hover:border-[var(--border-subtle)] focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer max-w-[195px]"
               >
-                {availableNumbers.map((n) => {
-                  const isAiDemo =
-                    n.phoneNumber.replace(/\D/g, '').slice(-10) ===
-                    demoAiNumber.replace(/\D/g, '').slice(-10);
-                  return (
-                    <option key={n.phoneNumber} value={n.phoneNumber}>
-                      {formatPhoneDisplay(n.phoneNumber)}
-                      {isAiDemo ? ' (AI Demo)' : ''}
-                    </option>
-                  );
-                })}
+                {dropdownOptions.map((opt) => (
+                  <option key={opt.phoneNumber} value={opt.phoneNumber}>
+                    {formatPhoneDisplay(opt.phoneNumber)}
+                    {opt.tag ? ` (${opt.tag})` : ''}
+                  </option>
+                ))}
               </select>
             ) : (
               <button
@@ -259,6 +350,16 @@ export function DialerView({
                 ) : (
                   <Copy className="w-3 h-3 text-[var(--text-muted)]" />
                 )}
+              </button>
+            )}
+            {enabledPool.length > 1 && (
+              <button
+                type="button"
+                onClick={onRotateNext}
+                title="Rotate to next number in pool"
+                className="p-1.5 rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition shrink-0"
+              >
+                <RefreshCw className="w-3 h-3" />
               </button>
             )}
           </div>
@@ -326,7 +427,13 @@ export function DialerView({
             />
           </div>
 
-          <div className="min-h-[26px] mt-1 flex items-center justify-center gap-2">
+          <div className="min-h-[26px] mt-1 flex flex-wrap items-center justify-center gap-2">
+            {detectedTz && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-semibold font-mono">
+                <Clock className="w-2.5 h-2.5" />
+                {detectedTz}
+              </span>
+            )}
             {matchedContact ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400">
                 <span className="w-4 h-4 rounded-full bg-blue-500/15 text-[9px] flex items-center justify-center font-semibold">

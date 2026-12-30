@@ -53,6 +53,7 @@ export async function saveCallRecording(params: {
   await ensureRecordingsRoot();
 
   const startedDate = new Date(params.call.startedAt || Date.now());
+  const productFolder = params.call.productId === 'baydispatch' ? 'baydispatch' : 'enamelsoft';
   const dateFolder = `${startedDate.getFullYear()}-${pad2(startedDate.getMonth() + 1)}-${pad2(startedDate.getDate())}`;
   const timePart = `${pad2(startedDate.getHours())}-${pad2(startedDate.getMinutes())}-${pad2(startedDate.getSeconds())}`;
   const phoneFolder = sanitizePhoneFolder(params.call.remoteNumber);
@@ -61,9 +62,9 @@ export async function saveCallRecording(params: {
   const shortId = params.call.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || Date.now().toString(36);
   const direction = params.call.direction === 'inbound' ? 'inbound' : 'outbound';
   const fileName = `${timePart}_${direction}_${shortId}.${ext}`;
-  const relativePath = path.posix.join(dateFolder, phoneFolder, fileName);
+  const relativePath = path.posix.join(productFolder, dateFolder, phoneFolder, fileName);
 
-  const absDir = path.resolve(config.recordingsDir, dateFolder, phoneFolder);
+  const absDir = path.resolve(config.recordingsDir, productFolder, dateFolder, phoneFolder);
   const absFile = path.resolve(absDir, fileName);
   assertInsideRecordingsDir(absFile);
 
@@ -110,16 +111,15 @@ export async function deleteRecordingFile(relativePath: string): Promise<void> {
     const absFile = resolveRecordingPath(relativePath);
     await fs.unlink(absFile);
 
-    // Clean up empty phone & date folders politely
-    const phoneDir = path.dirname(absFile);
-    const phoneEntries = await fs.readdir(phoneDir).catch(() => ['nonempty']);
-    if (phoneEntries.length === 0) {
-      await fs.rmdir(phoneDir).catch(() => {});
-      const dateDir = path.dirname(phoneDir);
-      const dateEntries = await fs.readdir(dateDir).catch(() => ['nonempty']);
-      if (dateEntries.length === 0 && path.resolve(dateDir) !== path.resolve(config.recordingsDir)) {
-        await fs.rmdir(dateDir).catch(() => {});
-      }
+    // Clean up empty phone, date, and product folders politely (bounded strictly inside recordingsDir)
+    const rootDir = path.resolve(config.recordingsDir);
+    let curDir = path.dirname(absFile);
+    for (let i = 0; i < 3; i += 1) {
+      if (path.resolve(curDir) === rootDir || !curDir.startsWith(rootDir + path.sep)) break;
+      const entries = await fs.readdir(curDir).catch(() => ['nonempty']);
+      if (entries.length !== 0) break;
+      await fs.rmdir(curDir).catch(() => {});
+      curDir = path.dirname(curDir);
     }
   } catch {
     // Ignore if already deleted

@@ -5,6 +5,8 @@ import type {
   Contact,
   DailyDebrief,
   DemoBridgeSession,
+  ProductConfig,
+  ProductId,
   SalesPlaybook,
   ServerStatus,
   VerifyResponse,
@@ -67,8 +69,13 @@ export const api = {
       body: JSON.stringify({ callerId, callerName }),
     }),
 
-  listContacts: async () => (await request<{ contacts: Contact[] }>('/api/contacts')).contacts,
-  createContact: async (payload: Partial<Contact> & { name: string; phone: string }) =>
+  listContacts: async (productId?: ProductId | 'all') =>
+    (
+      await request<{ contacts: Contact[] }>(
+        productId ? `/api/contacts?productId=${encodeURIComponent(productId)}` : '/api/contacts'
+      )
+    ).contacts,
+  createContact: async (payload: Partial<Contact> & { name: string; phone: string; productId?: ProductId }) =>
     (await request<{ contact: Contact }>('/api/contacts', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -80,13 +87,21 @@ export const api = {
     })).contact,
   deleteContact: (id: string) =>
     request<{ ok: boolean }>(`/api/contacts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  importContacts: (contacts: Array<Partial<Contact> & { name: string; phone: string }>) =>
+  importContacts: (
+    contacts: Array<Partial<Contact> & { name: string; phone: string }>,
+    productId: ProductId = 'enamelsoft'
+  ) =>
     request<{ imported: number; contacts: Contact[] }>('/api/contacts/import', {
       method: 'POST',
-      body: JSON.stringify({ contacts }),
+      body: JSON.stringify({ contacts, productId }),
     }),
 
-  listCalls: async () => (await request<{ calls: CallRecord[] }>('/api/calls')).calls,
+  listCalls: async (productId?: ProductId | 'all') =>
+    (
+      await request<{ calls: CallRecord[] }>(
+        productId ? `/api/calls?productId=${encodeURIComponent(productId)}` : '/api/calls'
+      )
+    ).calls,
   createCall: async (payload: Omit<CallRecord, 'id' | 'createdAt'>) =>
     (await request<{ call: CallRecord }>('/api/calls', {
       method: 'POST',
@@ -99,7 +114,11 @@ export const api = {
     })).call,
   deleteCall: (id: string) =>
     request<{ ok: boolean }>(`/api/calls/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  clearCalls: () => request<{ ok: boolean }>('/api/calls', { method: 'DELETE' }),
+  clearCalls: (productId?: ProductId) =>
+    request<{ ok: boolean }>(
+      productId ? `/api/calls?productId=${encodeURIComponent(productId)}` : '/api/calls',
+      { method: 'DELETE' }
+    ),
 
   uploadRecording: async (
     callId: string,
@@ -187,48 +206,89 @@ export const api = {
       body: '{}',
     }),
 
-  getPlaybook: () =>
-    request<{ playbook: SalesPlaybook; geminiConfigured: boolean; geminiModel: string }>('/api/playbook'),
+  getProducts: () =>
+    request<{
+      configs: Record<ProductId, ProductConfig>;
+      playbooks: Record<ProductId, SalesPlaybook>;
+      geminiConfigured: boolean;
+      geminiModel: string;
+    }>('/api/products'),
+
+  saveProductConfig: async (productId: ProductId, patch: Partial<ProductConfig>) =>
+    (
+      await request<{ config: ProductConfig }>(`/api/products/${encodeURIComponent(productId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      })
+    ).config,
+
+  getPlaybook: (productId: ProductId = 'enamelsoft') =>
+    request<{ playbook: SalesPlaybook; productId: ProductId; geminiConfigured: boolean; geminiModel: string }>(
+      `/api/playbook?productId=${encodeURIComponent(productId)}`
+    ),
 
   savePlaybook: async (
+    productId: ProductId,
     patch: Partial<Pick<SalesPlaybook, 'productName' | 'demoNumber' | 'details' | 'learnedInsights'>>
   ) =>
     (
       await request<{ playbook: SalesPlaybook }>('/api/playbook', {
         method: 'PUT',
-        body: JSON.stringify(patch),
+        body: JSON.stringify({ productId, ...patch }),
       })
     ).playbook,
 
-  parseMuseCallList: (markdown: string, batchDate?: string, batchName?: string) =>
-    request<{ count: number; batchDate: string; batchName: string; contacts: Contact[] }>(
-      '/api/ai/parse-list',
-      {
-        method: 'POST',
-        body: JSON.stringify({ markdown, batchDate, batchName }),
-      }
-    ),
+  parseMuseCallList: (
+    markdown: string,
+    opts?: { targetProduct?: ProductId | 'auto'; batchDate?: string; batchName?: string }
+  ) =>
+    request<{
+      count: number;
+      breakdown: { enamelsoft: number; baydispatch: number };
+      batchDate: string;
+      batchName: string;
+      contacts: Contact[];
+    }>('/api/ai/parse-list', {
+      method: 'POST',
+      body: JSON.stringify({
+        markdown,
+        targetProduct: opts?.targetProduct || 'auto',
+        batchDate: opts?.batchDate,
+        batchName: opts?.batchName,
+      }),
+    }),
 
-  generateDailyDebrief: (payload: { date?: string; saveToPlaybook?: boolean }) =>
+  generateDailyDebrief: (payload: { productId?: ProductId; date?: string; saveToPlaybook?: boolean }) =>
     request<{ debrief: DailyDebrief; playbook: SalesPlaybook }>('/api/ai/daily-debrief', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  exportCallsCsvUrl: (date?: string) =>
-    date ? `/api/export/calls.csv?date=${encodeURIComponent(date)}` : '/api/export/calls.csv',
+  exportCallsCsvUrl: (opts?: { productId?: ProductId; date?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.productId) qs.set('productId', opts.productId);
+    if (opts?.date) qs.set('date', opts.date);
+    const s = qs.toString();
+    return s ? `/api/export/calls.csv?${s}` : '/api/export/calls.csv';
+  },
 
-  exportCallsMdUrl: (date?: string) =>
-    date ? `/api/export/calls.md?date=${encodeURIComponent(date)}` : '/api/export/calls.md',
+  exportCallsMdUrl: (opts?: { productId?: ProductId; date?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.productId) qs.set('productId', opts.productId);
+    if (opts?.date) qs.set('date', opts.date);
+    const s = qs.toString();
+    return s ? `/api/export/calls.md?${s}` : '/api/export/calls.md';
+  },
 
   generateScript: (payload: {
+    productId?: ProductId;
     contactId?: string;
     phone?: string;
     name?: string;
     company?: string;
     customNote?: string;
   }) =>
-    request<{ script: CallScript; contactId?: string }>('/api/ai/script', {
+    request<{ script: CallScript; productId?: ProductId; contactId?: string }>('/api/ai/script', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

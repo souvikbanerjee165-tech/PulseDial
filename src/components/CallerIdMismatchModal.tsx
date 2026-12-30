@@ -1,5 +1,6 @@
 import { AlertTriangle, Phone, ArrowLeftRight, X } from 'lucide-react';
 import { formatPhoneDisplay, formatRelativeTime } from '../lib/phone';
+import type { ProductId } from '../types';
 
 interface CallerIdMismatchModalProps {
   open: boolean;
@@ -7,6 +8,7 @@ interface CallerIdMismatchModalProps {
   targetName?: string;
   previousCallerId: string;
   previousCalledAt?: string;
+  previousProduct?: ProductId;
   currentCallerId: string;
   onUsePrevious: () => void;
   onContinueCurrent: () => void;
@@ -19,6 +21,7 @@ export function CallerIdMismatchModal({
   targetName,
   previousCallerId,
   previousCalledAt,
+  previousProduct,
   currentCallerId,
   onUsePrevious,
   onContinueCurrent,
@@ -62,7 +65,18 @@ export function CallerIdMismatchModal({
         <div className="rounded-2xl bg-[var(--bg-subtle)] p-3.5 text-xs space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--text-muted)]">Previously called from</span>
-            <span className="font-mono font-semibold text-[var(--text-primary)]">
+            <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[var(--text-primary)]">
+              {previousProduct && (
+                <span
+                  className={`px-1.5 py-0.5 rounded font-sans text-[9px] font-semibold uppercase tracking-wide ${
+                    previousProduct === 'baydispatch'
+                      ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {previousProduct === 'baydispatch' ? 'BayDispatch' : 'EnamelSoft'}
+                </span>
+              )}
               {formatPhoneDisplay(previousCallerId)}
             </span>
           </div>

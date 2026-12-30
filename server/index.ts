@@ -27,7 +27,17 @@ import {
   isGeminiConfigured,
   parseCallListMarkdown,
 } from './gemini.js';
-import type { CallDirection, CallStatus, TelnyxStatus } from './types.js';
+import { detectUsTimeZone } from './timezones.js';
+import type { CallDirection, CallStatus, ProductId, TelnyxStatus } from './types.js';
+
+function parseProductId(value: unknown): ProductId {
+  return value === 'baydispatch' ? 'baydispatch' : 'enamelsoft';
+}
+
+function parseOptionalProductId(value: unknown): ProductId | undefined {
+  if (value === 'enamelsoft' || value === 'baydispatch') return value;
+  return undefined;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -105,6 +115,7 @@ async function bootstrap() {
           durationSec > 0 ? 'completed' : direction === 'inbound' ? 'missed' : 'canceled';
 
         await store.createCall({
+          productId: 'enamelsoft',
           callControlId: payload.call_control_id,
           telnyxCallId: payload.call_leg_id || payload.call_session_id,
           direction,
@@ -240,9 +251,55 @@ async function bootstrap() {
     res.json({ ok: true, session });
   });
 
-  // Contacts CRUD
-  api.get('/contacts', async (_req, res) => {
-    const contacts = await store.listContacts();
+  // Multi-product workspace configs & playbooks (EnamelSoft + BayDispatch)
+  api.get('/products', async (_req, res) => {
+    const [configs, enamelPlaybook, bayPlaybook] = await Promise.all([
+      store.getAllProductConfigs(),
+      store.getPlaybook('enamelsoft'),
+      store.getPlaybook('baydispatch'),
+    ]);
+    res.json({
+      configs,
+      playbooks: {
+        enamelsoft: enamelPlaybook,
+        baydispatch: bayPlaybook,
+      },
+      geminiConfigured: isGeminiConfigured(),
+      geminiModel: config.geminiModel,
+    });
+  });
+
+  api.put('/products/:productId', async (req, res) => {
+    const productId = parseOptionalProductId(req.params.productId);
+    if (!productId) {
+      res.status(400).json({ error: 'Invalid productId. Use enamelsoft or baydispatch.' });
+      return;
+    }
+    const patch: Record<string, unknown> = {};
+    if (Array.isArray(req.body?.rotationNumbers)) patch.rotationNumbers = req.body.rotationNumbers;
+    if (
+      req.body?.rotationMode === 'manual' ||
+      req.body?.rotationMode === 'round_robin' ||
+      req.body?.rotationMode === 'timezone_match'
+    ) {
+      patch.rotationMode = req.body.rotationMode;
+    }
+    if (typeof req.body?.activeCallerId === 'string') patch.activeCallerId = req.body.activeCallerId.trim();
+    if (typeof req.body?.lastRotatedIndex === 'number' && Number.isFinite(req.body.lastRotatedIndex)) {
+      patch.lastRotatedIndex = Math.max(0, Math.floor(req.body.lastRotatedIndex));
+    }
+    if (typeof req.body?.demoBridgeEnabled === 'boolean') patch.demoBridgeEnabled = req.body.demoBridgeEnabled;
+    if (typeof req.body?.demoAiNumber === 'string') patch.demoAiNumber = req.body.demoAiNumber.trim();
+    if (typeof req.body?.demoAiName === 'string') patch.demoAiName = req.body.demoAiName.trim();
+
+    const updated = await store.saveProductConfig(productId, patch);
+    res.json({ config: updated });
+  });
+
+  // Contacts CRUD (isolated per product; ?productId=enamelsoft|baydispatch|all)
+  api.get('/contacts', async (req, res) => {
+    const pid = parseOptionalProductId(req.query.productId);
+    const contacts = await store.listContacts(pid || 'all');
     res.json({ contacts });
   });
 
@@ -253,12 +310,22 @@ async function bootstrap() {
       res.status(400).json({ error: 'Name and phone number are required.' });
       return;
     }
+    const productId = parseProductId(req.body?.productId);
+    const city = typeof req.body?.city === 'string' ? req.body.city.trim() || undefined : undefined;
+    const rawTz = req.body?.timeZone;
+    const timeZone =
+      rawTz === 'ET' || rawTz === 'CT' || rawTz === 'PT'
+        ? rawTz
+        : detectUsTimeZone({ phone, city });
 
     const contact = await store.createContact({
+      productId,
       name,
       phone,
       company: typeof req.body?.company === 'string' ? req.body.company.trim() || undefined : undefined,
       email: typeof req.body?.email === 'string' ? req.body.email.trim() || undefined : undefined,
+      city,
+      timeZone,
       tags: Array.isArray(req.body?.tags)
         ? req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean)
         : [],
@@ -274,18 +341,23 @@ async function bootstrap() {
       res.status(400).json({ error: 'Provide a non-empty contacts array.' });
       return;
     }
-    const added = await store.importContacts(items.slice(0, 500));
+    const defaultProductId = parseProductId(req.body?.productId);
+    const added = await store.importContacts(items.slice(0, 500), defaultProductId);
     res.status(201).json({ imported: added.length, contacts: added });
   });
 
   api.patch('/contacts/:id', async (req, res) => {
     const { id } = req.params;
     const patch: Record<string, unknown> = {};
+    if (parseOptionalProductId(req.body?.productId)) patch.productId = parseProductId(req.body?.productId);
     if (typeof req.body?.name === 'string') patch.name = req.body.name.trim();
     if (typeof req.body?.phone === 'string') patch.phone = req.body.phone.trim();
     if (typeof req.body?.company === 'string') patch.company = req.body.company.trim() || undefined;
     if (typeof req.body?.email === 'string') patch.email = req.body.email.trim() || undefined;
     if (typeof req.body?.city === 'string') patch.city = req.body.city.trim() || undefined;
+    if (req.body?.timeZone === 'ET' || req.body?.timeZone === 'CT' || req.body?.timeZone === 'PT') {
+      patch.timeZone = req.body.timeZone;
+    }
     if (typeof req.body?.priority === 'string') patch.priority = req.body.priority;
     if (typeof req.body?.queueOrder === 'number') patch.queueOrder = req.body.queueOrder;
     if (typeof req.body?.queueBatchDate === 'string') patch.queueBatchDate = req.body.queueBatchDate.trim() || undefined;
@@ -315,10 +387,11 @@ async function bootstrap() {
     res.json({ ok: true });
   });
 
-  // Recent Calls CRUD
+  // Recent Calls CRUD (isolated per product; ?productId=enamelsoft|baydispatch|all)
   api.get('/calls', async (req, res) => {
     const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
-    const calls = await store.listCalls(limit);
+    const pid = parseOptionalProductId(req.query.productId);
+    const calls = await store.listCalls(limit, pid || 'all');
     res.json({ calls });
   });
 
@@ -331,8 +404,10 @@ async function bootstrap() {
       res.status(400).json({ error: 'remoteNumber is required.' });
       return;
     }
+    const productId = parseProductId(req.body?.productId);
 
     const call = await store.createCall({
+      productId,
       direction,
       status,
       remoteNumber,
@@ -376,14 +451,15 @@ async function bootstrap() {
     res.json({ ok: true });
   });
 
-  api.delete('/calls', async (_req, res) => {
-    const allCalls = await store.listCalls(1000);
+  api.delete('/calls', async (req, res) => {
+    const pid = parseOptionalProductId(req.query.productId);
+    const allCalls = await store.listCalls(2000, pid || 'all');
     for (const c of allCalls) {
       if (c.recording?.relativePath) {
         await deleteRecordingFile(c.recording.relativePath);
       }
     }
-    await store.clearCalls();
+    await store.clearCalls(pid);
     res.json({ ok: true });
   });
 
@@ -432,9 +508,10 @@ async function bootstrap() {
     }
   );
 
-  // List all recordings organized by Date -> Phone Number
-  api.get('/recordings', async (_req, res) => {
-    const calls = await store.listCalls(500);
+  // List all recordings organized by Date -> Phone Number (optional ?productId=)
+  api.get('/recordings', async (req, res) => {
+    const pid = parseOptionalProductId(req.query.productId);
+    const calls = await store.listCalls(500, pid || 'all');
     const withRec = calls.filter((c) => Boolean(c.recording));
     const grouped: Record<string, Record<string, typeof withRec>> = {};
     let totalBytes = 0;
@@ -485,23 +562,25 @@ async function bootstrap() {
     res.json({ ok: true, call: updated });
   });
 
-  // Sales Playbook (EnamelSoft Knowledge Base)
-  api.get('/playbook', async (_req, res) => {
-    const playbook = await store.getPlaybook();
-    res.json({ playbook, geminiConfigured: isGeminiConfigured(), geminiModel: config.geminiModel });
+  // Sales Playbook (per product: enamelsoft | baydispatch)
+  api.get('/playbook', async (req, res) => {
+    const productId = parseProductId(req.query.productId);
+    const playbook = await store.getPlaybook(productId);
+    res.json({ playbook, productId, geminiConfigured: isGeminiConfigured(), geminiModel: config.geminiModel });
   });
 
   api.put('/playbook', async (req, res) => {
+    const productId = parseProductId(req.body?.productId || req.query.productId);
     const patch: Record<string, string> = {};
     if (typeof req.body?.productName === 'string') patch.productName = req.body.productName.trim();
     if (typeof req.body?.demoNumber === 'string') patch.demoNumber = req.body.demoNumber.trim();
     if (typeof req.body?.details === 'string') patch.details = req.body.details;
     if (typeof req.body?.learnedInsights === 'string') patch.learnedInsights = req.body.learnedInsights;
-    const playbook = await store.savePlaybook(patch);
-    res.json({ playbook });
+    const playbook = await store.savePlaybook(productId, patch);
+    res.json({ playbook, productId });
   });
 
-  // Parse daily Muse .md call list with Gemini -> prioritize & upsert into Contacts Queue
+  // Centralized Muse .md call list parser — Gemini auto-routes leads to EnamelSoft or BayDispatch (or forced target)
   api.post('/ai/parse-list', async (req, res) => {
     try {
       const markdown = typeof req.body?.markdown === 'string' ? req.body.markdown.trim() : '';
@@ -509,6 +588,10 @@ async function bootstrap() {
         res.status(400).json({ error: 'Please upload or paste a Markdown (.md) call list.' });
         return;
       }
+      const rawTarget = req.body?.targetProduct;
+      const targetProduct: ProductId | 'auto' =
+        rawTarget === 'enamelsoft' || rawTarget === 'baydispatch' ? rawTarget : 'auto';
+
       const today = new Date().toISOString().slice(0, 10);
       const batchDate =
         typeof req.body?.batchDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.batchDate.trim())
@@ -519,8 +602,18 @@ async function bootstrap() {
           ? req.body.batchName.trim().slice(0, 80)
           : `Muse List (${batchDate})`;
 
-      const playbook = await store.getPlaybook();
-      const leads = await parseCallListMarkdown({ markdown, playbook });
+      const [enamelPlaybook, bayPlaybook] = await Promise.all([
+        store.getPlaybook('enamelsoft'),
+        store.getPlaybook('baydispatch'),
+      ]);
+      const leads = await parseCallListMarkdown({
+        markdown,
+        targetProduct,
+        playbooks: {
+          enamelsoft: enamelPlaybook,
+          baydispatch: bayPlaybook,
+        },
+      });
       if (leads.length === 0) {
         res.status(400).json({ error: 'No contacts with phone numbers were found in that Markdown.' });
         return;
@@ -533,7 +626,11 @@ async function bootstrap() {
           favorite: l.priority === 'high',
         }))
       );
-      res.status(201).json({ count: saved.length, batchDate, batchName, contacts: saved });
+      const breakdown = {
+        enamelsoft: saved.filter((c) => c.productId === 'enamelsoft').length,
+        baydispatch: saved.filter((c) => c.productId === 'baydispatch').length,
+      };
+      res.status(201).json({ count: saved.length, breakdown, batchDate, batchName, contacts: saved });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Failed to parse call list with Gemini.',
@@ -541,9 +638,10 @@ async function bootstrap() {
     }
   });
 
-  // End-of-day Gemini learning debrief across all calls on a date (optionally updates Playbook!)
+  // End-of-day Gemini learning debrief across calls for a product (optionally saves into that product's Playbook!)
   api.post('/ai/daily-debrief', async (req, res) => {
     try {
+      const productId = parseProductId(req.body?.productId);
       const dateFilter =
         typeof req.body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date.trim())
           ? req.body.date.trim()
@@ -551,14 +649,15 @@ async function bootstrap() {
       const saveToPlaybook = Boolean(req.body?.saveToPlaybook);
 
       const [allCalls, contacts, playbook] = await Promise.all([
-        store.listCalls(500),
-        store.listContacts(),
-        store.getPlaybook(),
+        store.listCalls(500, productId),
+        store.listContacts(productId),
+        store.getPlaybook(productId),
       ]);
       const dayCalls = allCalls.filter((c) => c.startedAt.slice(0, 10) === dateFilter);
       const targetCalls = dayCalls.length > 0 ? dayCalls : allCalls.slice(0, 50);
 
       const debrief = await generateDailyDebrief({
+        productId,
         date: dayCalls.length > 0 ? dateFilter : 'all-recent',
         calls: targetCalls,
         contacts,
@@ -571,7 +670,7 @@ async function bootstrap() {
         const combined = playbook.learnedInsights
           ? `${block}\n\n${playbook.learnedInsights}`.slice(0, 6000)
           : block;
-        updatedPlaybook = await store.savePlaybook({ learnedInsights: combined });
+        updatedPlaybook = await store.savePlaybook(productId, { learnedInsights: combined });
       }
 
       res.json({ debrief, playbook: updatedPlaybook });
@@ -582,22 +681,30 @@ async function bootstrap() {
     }
   });
 
-  // Export calls + AI reviews as Excel-friendly CSV (UTF-8 BOM)
+  // Export calls + AI reviews as Excel-friendly CSV (UTF-8 BOM), optionally scoped by productId
   api.get('/export/calls.csv', async (req, res) => {
+    const pid = parseOptionalProductId(req.query.productId);
     const dateFilter =
       typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date.trim())
         ? req.query.date.trim()
         : '';
-    const [allCalls, contacts] = await Promise.all([store.listCalls(1000), store.listContacts()]);
-    const byPhone = new Map(contacts.map((c) => [c.phone.replace(/\D/g, '').slice(-10), c]));
+    const [allCalls, contacts] = await Promise.all([
+      store.listCalls(1000, pid || 'all'),
+      store.listContacts(pid || 'all'),
+    ]);
+    const byKey = new Map(
+      contacts.map((c) => [`${c.productId || 'enamelsoft'}::${c.phone.replace(/\D/g, '').slice(-10)}`, c])
+    );
     const rows = dateFilter ? allCalls.filter((c) => c.startedAt.slice(0, 10) === dateFilter) : allCalls;
 
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' | ')}"`;
     const headers = [
+      'Product',
       'Date',
       'Time',
       'Batch Date',
       'Batch Name',
+      'Time Zone',
       'Priority',
       'Name',
       'Practice',
@@ -624,15 +731,18 @@ async function bootstrap() {
 
     const lines = [headers.map(esc).join(',')];
     for (const c of rows) {
-      const contact = byPhone.get(c.remoteNumber.replace(/\D/g, '').slice(-10));
+      const cPid = c.productId || 'enamelsoft';
+      const contact = byKey.get(`${cPid}::${c.remoteNumber.replace(/\D/g, '').slice(-10)}`);
       const dt = new Date(c.startedAt);
       const rev = c.aiReview;
       lines.push(
         [
+          cPid === 'baydispatch' ? 'BayDispatch' : 'EnamelSoft',
           c.startedAt.slice(0, 10),
           dt.toISOString().slice(11, 19),
           contact?.queueBatchDate || '',
           contact?.queueBatchName || '',
+          contact?.timeZone || '',
           contact?.priority || '',
           contact?.name || c.remoteName || '',
           contact?.company || '',
@@ -661,31 +771,35 @@ async function bootstrap() {
       );
     }
 
-    const label = dateFilter || 'all';
+    const label = `${pid || 'all'}-${dateFilter || 'all'}`;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="pulsedial-calls-${label}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="pulsedial-${label}.csv"`);
     res.send(`\uFEFF${lines.join('\r\n')}`);
   });
 
   // Export calls + AI reviews as structured Markdown (.md) ready to upload back into Muse!
   api.get('/export/calls.md', async (req, res) => {
+    const pid = parseOptionalProductId(req.query.productId);
     const dateFilter =
       typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date.trim())
         ? req.query.date.trim()
         : '';
     const [allCalls, contacts, playbook] = await Promise.all([
-      store.listCalls(1000),
-      store.listContacts(),
-      store.getPlaybook(),
+      store.listCalls(1000, pid || 'all'),
+      store.listContacts(pid || 'all'),
+      store.getPlaybook(pid || 'enamelsoft'),
     ]);
-    const byPhone = new Map(contacts.map((c) => [c.phone.replace(/\D/g, '').slice(-10), c]));
+    const byKey = new Map(
+      contacts.map((c) => [`${c.productId || 'enamelsoft'}::${c.phone.replace(/\D/g, '').slice(-10)}`, c])
+    );
     const rows = dateFilter ? allCalls.filter((c) => c.startedAt.slice(0, 10) === dateFilter) : allCalls;
     const label = dateFilter || 'All Calls';
+    const productLabel = pid === 'baydispatch' ? 'BayDispatch' : pid === 'enamelsoft' ? 'EnamelSoft' : 'All Products';
 
     const md: string[] = [
-      `# PulseDial Call Summary — ${label}`,
+      `# PulseDial Call Summary (${productLabel}) — ${label}`,
       '',
-      `- **Product:** ${playbook.productName}`,
+      `- **Product:** ${pid ? playbook.productName : 'EnamelSoft + BayDispatch'}`,
       `- **Total Calls:** ${rows.length}`,
       `- **Analyzed by Gemini:** ${rows.filter((r) => Boolean(r.aiReview)).length}`,
       `- **Recorded:** ${rows.filter((r) => Boolean(r.recording)).length}`,
@@ -699,12 +813,14 @@ async function bootstrap() {
 
     md.push('## Call Log & Outcomes', '');
     for (const c of rows) {
-      const contact = byPhone.get(c.remoteNumber.replace(/\D/g, '').slice(-10));
+      const cPid = c.productId || 'enamelsoft';
+      const contact = byKey.get(`${cPid}::${c.remoteNumber.replace(/\D/g, '').slice(-10)}`);
       const title = contact?.name || c.remoteName || c.remoteNumber;
       const practice = contact?.company ? ` — ${contact.company}` : '';
-      md.push(`### ${title}${practice}`);
+      const tzLabel = contact?.timeZone ? ` · ${contact.timeZone}` : '';
+      md.push(`### [${cPid === 'baydispatch' ? 'BayDispatch' : 'EnamelSoft'}] ${title}${practice}`);
       md.push(
-        `- **Phone:** \`${c.remoteNumber}\` | **Caller ID:** \`${c.callerId || '—'}\` | **Date:** ${c.startedAt.slice(0, 16).replace('T', ' ')} UTC | **Duration:** ${c.durationSec}s | **Direction:** ${c.direction} | **Status:** ${c.status}`
+        `- **Phone:** \`${c.remoteNumber}\`${tzLabel} | **Caller ID:** \`${c.callerId || '—'}\` | **Date:** ${c.startedAt.slice(0, 16).replace('T', ' ')} UTC | **Duration:** ${c.durationSec}s | **Direction:** ${c.direction} | **Status:** ${c.status}`
       );
       if (contact?.queueBatchName) md.push(`- **Muse Batch:** ${contact.queueBatchName} (${contact.queueBatchDate || ''})`);
       if (c.disposition || contact?.queueStatus) {
@@ -723,9 +839,9 @@ async function bootstrap() {
       md.push('');
     }
 
-    const fileLabel = dateFilter || 'all';
+    const fileLabel = `${pid || 'all'}-${dateFilter || 'all'}`;
     res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="pulsedial-summary-${fileLabel}.md"`);
+    res.setHeader('Content-Disposition', `attachment; filename="pulsedial-${fileLabel}.md"`);
     res.send(md.join('\n'));
   });
 
@@ -735,23 +851,27 @@ async function bootstrap() {
       const contactId = typeof req.body?.contactId === 'string' ? req.body.contactId : '';
       const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
       const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim() : '';
+      const requestedProduct = parseOptionalProductId(req.body?.productId);
 
       let contact = contactId ? await store.getContact(contactId) : null;
       if (!contact && phone) {
-        contact = await store.findContactByPhone(phone);
+        contact = await store.findContactByPhone(phone, requestedProduct);
       }
 
-      const playbook = await store.getPlaybook();
-      const allCalls = await store.listCalls(200);
+      const productId: ProductId = requestedProduct || contact?.productId || 'enamelsoft';
+      const playbook = await store.getPlaybook(productId);
+      const allCalls = await store.listCalls(200, productId);
       const pastCalls = contact
         ? allCalls.filter((c) => c.remoteNumber.replace(/\D/g, '').slice(-10) === contact!.phone.replace(/\D/g, '').slice(-10))
         : [];
 
       const script = await generateCallScript({
         contact: contact || {
+          productId,
           name: typeof req.body?.name === 'string' ? req.body.name : undefined,
           company: typeof req.body?.company === 'string' ? req.body.company : undefined,
           phone,
+          timeZone: detectUsTimeZone({ phone }),
         },
         playbook,
         pastCalls,
@@ -762,7 +882,7 @@ async function bootstrap() {
         await store.updateContact(contact.id, { aiScript: script });
       }
 
-      res.json({ script, contactId: contact?.id });
+      res.json({ script, productId, contactId: contact?.id });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Failed to generate call script.',
@@ -782,8 +902,9 @@ async function bootstrap() {
         res.status(400).json({ error: 'This call has no recording to analyze.' });
         return;
       }
-      const contact = await store.findContactByPhone(call.remoteNumber);
-      const playbook = await store.getPlaybook();
+      const productId: ProductId = call.productId || 'enamelsoft';
+      const contact = await store.findContactByPhone(call.remoteNumber, productId);
+      const playbook = await store.getPlaybook(productId);
       const aiReview = await analyzeCallRecording({ call, contact, playbook });
       const updated = await store.updateCall(call.id, { aiReview });
       res.json({ call: updated, aiReview });

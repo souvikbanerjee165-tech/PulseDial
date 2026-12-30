@@ -32,9 +32,11 @@ import {
   formatPhoneDisplay,
   formatRelativeTime,
 } from '../lib/phone';
-import { DISPOSITION_OPTIONS, type CallRecord, type Contact, type DailyDebrief } from '../types';
+import { DISPOSITION_OPTIONS, type CallRecord, type Contact, type DailyDebrief, type ProductId } from '../types';
 
 interface RecentsViewProps {
+  activeProduct: ProductId;
+  productLabel: string;
   calls: CallRecord[];
   contacts: Contact[];
   demoAiNumber: string;
@@ -49,6 +51,8 @@ interface RecentsViewProps {
 }
 
 export function RecentsView({
+  activeProduct,
+  productLabel,
   calls,
   contacts,
   demoAiNumber,
@@ -80,6 +84,7 @@ export function RecentsView({
     setDebriefError('');
     try {
       const res = await api.generateDailyDebrief({
+        productId: activeProduct,
         date: exportDate || undefined,
         saveToPlaybook: true,
       });
@@ -168,7 +173,7 @@ export function RecentsView({
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
-            Recent Calls
+            {productLabel} Recents
           </h1>
           <p className="text-xs text-[var(--text-muted)] mt-0.5">
             Synced across mobile and desktop · {calls.length} total
@@ -247,14 +252,14 @@ export function RecentsView({
 
           <div className="flex flex-wrap items-center gap-2">
             <a
-              href={api.exportCallsCsvUrl(exportDate || undefined)}
+              href={api.exportCallsCsvUrl({ productId: activeProduct, date: exportDate || undefined })}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-xs font-medium text-[var(--text-primary)] transition"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>Export Excel CSV</span>
             </a>
             <a
-              href={api.exportCallsMdUrl(exportDate || undefined)}
+              href={api.exportCallsMdUrl({ productId: activeProduct, date: exportDate || undefined })}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-xs font-medium text-[var(--text-primary)] transition"
             >
               <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />

@@ -12,6 +12,7 @@ import type {
   ConnectionStatus,
   Contact,
   LocalClientSettings,
+  ProductId,
   ServerStatus,
 } from '../types';
 
@@ -44,6 +45,12 @@ interface TelnyxCallLike {
 }
 
 interface UseSoftphoneOptions {
+  activeProduct: ProductId;
+  demoBridgeConfig: {
+    enabled: boolean;
+    number: string;
+    name: string;
+  };
   contacts: Contact[];
   serverStatus: ServerStatus | null;
   settings: LocalClientSettings;
@@ -51,6 +58,8 @@ interface UseSoftphoneOptions {
 }
 
 export function useSoftphone({
+  activeProduct,
+  demoBridgeConfig,
   contacts,
   serverStatus,
   settings,
@@ -71,6 +80,8 @@ export function useSoftphone({
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const contactsRef = useRef<Contact[]>(contacts);
   const settingsRef = useRef<LocalClientSettings>(settings);
+  const activeProductRef = useRef<ProductId>(activeProduct);
+  const demoBridgeConfigRef = useRef(demoBridgeConfig);
   const demoTimersRef = useRef<number[]>([]);
   const loggedCallRef = useRef<boolean>(false);
 
@@ -96,6 +107,14 @@ export function useSoftphone({
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  useEffect(() => {
+    activeProductRef.current = activeProduct;
+  }, [activeProduct]);
+
+  useEffect(() => {
+    demoBridgeConfigRef.current = demoBridgeConfig;
+  }, [demoBridgeConfig]);
 
   const clearDemoTimers = useCallback(() => {
     for (const id of demoTimersRef.current) {
@@ -271,6 +290,7 @@ export function useSoftphone({
         try {
           const matched = findContactByNumber(contactsRef.current, state.remoteNumber);
           let record = await api.createCall({
+            productId: activeProductRef.current,
             direction: state.direction,
             status,
             remoteNumber: state.remoteNumber,
@@ -669,8 +689,9 @@ export function useSoftphone({
         return;
       }
 
-      // 3-Way Live AI Demo Bridge mode (uses Telnyx Call Control Conference so you can bring in 005, listen muted, then drop AI & close!)
-      if (settingsRef.current.demoBridgeEnabled && serverStatus?.demoBridgeReady) {
+      // 3-Way Live AI Demo Bridge mode (uses Telnyx Call Control Conference so you can bring in the product demo line, listen muted, then drop AI & close!)
+      const bridgeCfg = demoBridgeConfigRef.current;
+      if (bridgeCfg.enabled && bridgeCfg.number && serverStatus?.demoBridgeReady) {
         const startTs = Date.now();
         expectingBridgeAgentRef.current = true;
         setActiveCall({
@@ -694,8 +715,8 @@ export function useSoftphone({
           const session = await api.startDemoBridgeCall({
             toNumber: normalized,
             callerId,
-            demoNumber: settingsRef.current.demoAiNumber || serverStatus?.demoAiNumber,
-            demoName: settingsRef.current.demoAiName || serverStatus?.demoAiName,
+            demoNumber: bridgeCfg.number,
+            demoName: bridgeCfg.name,
           });
           bridgeSessionIdRef.current = session.id;
           setActiveCall((prev) =>
